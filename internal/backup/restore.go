@@ -648,11 +648,9 @@ func (m *Manager) readDefinition(ctx context.Context, a settings.Access, target 
 		defer os.RemoveAll(tmp)
 		dir = tmp
 	}
-	dest := filepath.Join(dir, "definition-"+s.Source.App)
-	if err := os.RemoveAll(dest); err != nil {
-		return nil, err
-	}
-	if err := os.Mkdir(dest, 0o700); err != nil {
+	// The name stays out of the path: it comes from the repository.
+	dest, err := os.MkdirTemp(dir, "definition-")
+	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dest)

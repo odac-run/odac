@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -644,7 +645,10 @@ func TestFromManifestSkipsCheckpointsAndForeignSnapshots(t *testing.T) {
 	cli := &snapshot.Manifest{Source: snapshot.SourceInfo{UserName: userName}}
 	other := *ok
 	other.Source.UserName = "root"
-	for name, m := range map[string]*snapshot.Manifest{"checkpoint": &checkpoint, "cli": cli, "other user": &other} {
+	climbing := *ok
+	climbing.Tags = maps.Clone(tags)
+	climbing.Tags[tagApp] = "x/../../../../config"
+	for name, m := range map[string]*snapshot.Manifest{"checkpoint": &checkpoint, "cli": cli, "other user": &other, "climbing app": &climbing} {
 		if _, keep := fromManifest(m); keep {
 			t.Errorf("%s manifest was listed", name)
 		}

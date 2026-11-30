@@ -425,12 +425,25 @@ func writeDefinition(dir string, def map[string]any) error {
 // maxDefinition bounds a definition read back from a repository.
 const maxDefinition = 4 << 20
 
+// readDefinitionFile reads a definition the helper restored. The
+// repository decides what lands there, so a symlink or a special file is
+// refused rather than followed by a root process.
 func readDefinitionFile(p string) (map[string]any, error) {
+	lst, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !lst.Mode().IsRegular() {
+		return nil, errors.New("backup: the stored definition is not a regular file")
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if st, err := f.Stat(); err != nil || !os.SameFile(lst, st) {
+		return nil, errors.New("backup: the stored definition changed while it was opened")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxDefinition+1))
 	if err != nil {
 		return nil, err
