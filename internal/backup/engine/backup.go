@@ -25,12 +25,33 @@ const livePasses = 3
 
 // BackupResult is a stored snapshot plus the paths behind its Torn and
 // Stale counts, which only the run that made it knows. SQLitePaths are the
-// databases stored as a consistent copy instead of as read.
+// databases stored as a consistent copy instead of as read. Each list
+// holds at most maxListedPaths.
 type BackupResult struct {
 	Snapshot
 	TornPaths   []string `json:"tornPaths,omitempty"`
 	StalePaths  []string `json:"stalePaths,omitempty"`
 	SQLitePaths []string `json:"sqlitePaths,omitempty"`
+}
+
+// maxListedPaths and maxListedBytes bound each path list of a result: the
+// counts (Torn, Stale) stay whole, and a directory where thousands of files
+// keep moving would otherwise put a result past proto.MaxLine, which fails
+// a run whose snapshot is already stored.
+const (
+	maxListedPaths = 100
+	maxListedBytes = 64 << 10
+)
+
+func firstPaths(p []string) []string {
+	size := 0
+	for i, s := range p {
+		size += len(s)
+		if i == maxListedPaths || size > maxListedBytes {
+			return p[:i]
+		}
+	}
+	return p
 }
 
 // uploadPolicy is the policy for every ODAC upload, built from Kopia's
@@ -145,7 +166,7 @@ func (r *Repo) BackupDir(ctx context.Context, src Source, dir string, meta Meta)
 				return err
 			}
 			s, _ := fromManifest(man)
-			res = &BackupResult{Snapshot: s, TornPaths: torn, StalePaths: stale, SQLitePaths: dbs.paths()}
+			res = &BackupResult{Snapshot: s, TornPaths: firstPaths(torn), StalePaths: firstPaths(stale), SQLitePaths: firstPaths(dbs.paths())}
 			return nil
 		})
 	if err != nil {
