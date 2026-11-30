@@ -81,6 +81,9 @@ func helperSpec(inv Invocation) (*proto.Request, docker.HelperSpec, error) {
 	spec.Mounts = append(spec.Mounts, docker.HelperMount{Source: req.Repo.CacheDir, Target: helperCache})
 	req.Repo.CacheDir = helperCache
 
+	// A run that writes nothing to the target gets it read-only, so the
+	// kernel and not only Kopia keeps it from writing there.
+	readOnly := !inv.Request.Writes()
 	st := req.Repo.Storage
 	switch {
 	case st.Filesystem != nil:
@@ -90,11 +93,12 @@ func helperSpec(inv Invocation) (*proto.Request, docker.HelperSpec, error) {
 			if err := absolute("repository", p); err != nil {
 				return nil, spec, err
 			}
-			spec.Mounts = append(spec.Mounts, docker.HelperMount{Source: p, Target: helperTarget})
+			spec.Mounts = append(spec.Mounts, docker.HelperMount{Source: p, Target: helperTarget, ReadOnly: readOnly})
 			st.Filesystem.Path = helperTarget
 		case t.Share != nil:
 			share := *t.Share
 			share.Target = helperTarget
+			share.ReadOnly = readOnly
 			spec.Share = &share
 			if st.Filesystem.Path, err = inside(helperTarget, p); err != nil {
 				return nil, spec, err
@@ -103,7 +107,7 @@ func helperSpec(inv Invocation) (*proto.Request, docker.HelperSpec, error) {
 			if !path.IsAbs(t.Root) || path.Clean(t.Root) == "/" {
 				return nil, spec, fmt.Errorf("runner: target root %q", t.Root)
 			}
-			spec.Mounts = append(spec.Mounts, docker.HelperMount{Source: t.Root, HostSource: true, Target: helperTarget})
+			spec.Mounts = append(spec.Mounts, docker.HelperMount{Source: t.Root, HostSource: true, Target: helperTarget, ReadOnly: readOnly})
 			if st.Filesystem.Path, err = inside(helperTarget, p); err != nil {
 				return nil, spec, err
 			}

@@ -621,3 +621,30 @@ func (d *releasingDocker) StartHelper(ctx context.Context, spec docker.HelperSpe
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
+
+// TestHelperSpecMountsTheTargetReadOnlyForReads: only a run that writes
+// gets the target writable, whether it is a host path or a share.
+func TestHelperSpecMountsTheTargetReadOnlyForReads(t *testing.T) {
+	list := backupRequest()
+	list.Op, list.Backup, list.List = proto.OpList, nil, &proto.List{}
+	usage := backupRequest()
+	usage.Op, usage.Backup = proto.OpUsage, nil
+	shared := backupRequest()
+	shared.Op, shared.Backup, shared.Share = proto.OpUsage, nil, true
+	for _, c := range []struct {
+		req      *proto.Request
+		readOnly bool
+	}{{backupRequest(), false}, {list, true}, {usage, true}, {shared, false}} {
+		_, spec, err := helperSpec(Invocation{Request: c.req, Target: &Target{Root: "/mnt/disk"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := spec.Mounts[1]; m.Target != helperTarget || m.ReadOnly != c.readOnly {
+			t.Errorf("%s (share %v): target mount %+v", c.req.Op, c.req.Share, m)
+		}
+		_, spec, err = helperSpec(Invocation{Request: c.req, Target: &Target{Share: &docker.Share{Type: "nfs", Addr: "nas", Path: "/x"}}})
+		if err != nil || spec.Share.ReadOnly != c.readOnly {
+			t.Errorf("%s (share %v): share %+v, %v", c.req.Op, c.req.Share, spec.Share, err)
+		}
+	}
+}

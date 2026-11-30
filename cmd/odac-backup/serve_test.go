@@ -503,3 +503,69 @@ func TestServeListsServerDirectories(t *testing.T) {
 		t.Fatalf("servers: %+v", res.Servers)
 	}
 }
+
+// TestReadsNeedNoWritableRepository pins what lets the server mount a
+// target read-only for an operation that does not write (Request.Writes):
+// list, restore, verify and usage leave every file of the repository as
+// it was, and work with it unwritable.
+func TestReadsNeedNoWritableRepository(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through file modes")
+	}
+	tg := newTarget(t)
+	mustCall(t, tg.request(proto.OpInit), proto.Handler{})
+	req := tg.request(proto.OpBackup)
+	req.Backup = &proto.Backup{Run: "run-1", Trigger: "schedule", Items: []proto.Item{
+		{Source: proto.Source{Job: "nightly", App: "db", Name: "postgres"}, Consistency: engine.Consistent, Stream: "dump.sql"},
+	}}
+	var stored []proto.Snapshot
+	mustCall(t, req, proto.Handler{Stream: bytes.NewReader(randomBytes(t, 1<<20)), Snapshot: func(s proto.Snapshot) { stored = append(stored, s) }})
+
+	var dirs []string
+	filepath.Walk(tg.repo, func(p string, fi os.FileInfo, err error) error {
+		if err == nil && fi.IsDir() {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for _, d := range dirs {
+		os.Chmod(d, 0o555)
+	}
+	t.Cleanup(func() {
+		for _, d := range dirs {
+			os.Chmod(d, 0o755)
+		}
+	})
+
+	for _, r := range []*proto.Request{
+		func() *proto.Request { r := tg.request(proto.OpList); r.List = &proto.List{}; return r }(),
+		func() *proto.Request {
+			r := tg.request(proto.OpRestore)
+			r.Restore = &proto.Restore{ID: stored[0].ID}
+			return r
+		}(),
+		func() *proto.Request {
+			r := tg.request(proto.OpVerify)
+			r.Verify = &proto.Verify{Percent: 100}
+			return r
+		}(),
+		tg.request(proto.OpUsage),
+		func() *proto.Request {
+			r := tg.request(proto.OpUsage)
+			r.Usage = &proto.Usage{Order: [][]string{{stored[0].ID}}}
+			return r
+		}(),
+	} {
+		if r.Writes() {
+			t.Fatalf("%s writes", r.Op)
+		}
+		var h proto.Handler
+		if r.Restore != nil {
+			h.Output = &bytes.Buffer{}
+		}
+		if _, code, err := call(t, r, h); err != nil || code != 0 {
+			t.Errorf("%s on an unwritable repository: exit %d, %v", r.Op, code, err)
+		}
+	}
+}

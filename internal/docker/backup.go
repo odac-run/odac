@@ -146,6 +146,8 @@ type Share struct {
 	// empty lets the kernel negotiate.
 	Version string
 	Target  string
+	// ReadOnly mounts it read-only, for a run that writes nothing there.
+	ReadOnly bool
 }
 
 var (
@@ -416,7 +418,7 @@ func (c *Client) StartHelper(ctx context.Context, spec HelperSpec) (*Helper, err
 			return nil, fmt.Errorf("backup helper: create share volume: %w", err)
 		}
 		labels[LabelBackupVolume] = vol
-		mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: vol, Target: s.Target})
+		mounts = append(mounts, mount.Mount{Type: mount.TypeVolume, Source: vol, Target: s.Target, ReadOnly: s.ReadOnly})
 	}
 
 	netMode := container.NetworkMode("none")
