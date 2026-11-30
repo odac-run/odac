@@ -532,6 +532,10 @@ func (m *Manager) afterMaintain(target string, rec *RunRecord, res *proto.Result
 			}
 			soon = soon || sp.Garbage > 0
 		}
+		// The snapshot squeeze writes its measured garbage here itself.
+		if target == SnapshotTarget {
+			soon = soon || t.Garbage > 0
+		}
 		for job, used := range tr.jobs {
 			if js := d.Jobs[job]; js != nil {
 				js.Used = used

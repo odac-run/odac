@@ -413,6 +413,31 @@ func TestSnapshotBudgetThinsPeriodicFirst(t *testing.T) {
 	}
 }
 
+// TestSqueezedSnapshotsLeaveTheIndex: the runs the space squeeze deletes
+// were listed as restore points until the next tidy, and restoring one
+// answered not_found.
+func TestSqueezedSnapshotsLeaveTheIndex(t *testing.T) {
+	h := newHarness(t)
+	h.app("db")
+	h.live()
+	ensureSnapshotKey(h.base)
+	now := h.clock.Now()
+	repo := h.snapRepo()
+	for i := range 3 {
+		h.run.seedSnapshot(repo, "db", EventPeriodic, fmt.Sprintf("p%d", i), now.Add(-time.Duration(3-i)*time.Hour), 10*gib)
+	}
+	h.disk.set(200*gib, 400*gib)
+	if tr := h.m.tidySnapshots(context.Background(), nil, 40*gib); tr.err != nil || tr.deleted == 0 {
+		t.Fatalf("tidy %+v", tr)
+	}
+	runs := h.snapRuns()
+	for _, p := range h.m.SnapshotPoints("db") {
+		if !slices.Contains(runs, p.Run) {
+			t.Fatalf("deleted run %s is still a restore point", p.Run)
+		}
+	}
+}
+
 // A snapshot that brings the disk close to its floor while it writes is
 // given up and leaves nothing.
 func TestSnapshotGivenUpWhenTheDiskFills(t *testing.T) {
@@ -599,5 +624,41 @@ func TestSnapshotRepositoryIsMaintainedOnItsOwn(t *testing.T) {
 	}
 	if h.run.repo(h.snapRepo()).maint != 1 {
 		t.Fatal("not maintained")
+	}
+}
+
+func TestPeriodicMinutesReadsMilliseconds(t *testing.T) {
+	if got := periodicMinutes(int64(6*time.Hour/time.Millisecond), time.Hour); got != 360 {
+		t.Fatalf("6h interval: %d minutes", got)
+	}
+	if got := periodicMinutes(0, time.Hour); got != 60 {
+		t.Fatalf("no interval yet: %d minutes", got)
+	}
+}
+
+// TestSnapshotGarbageBringsMaintenanceForward: under SafetyFull the space
+// comes back over several runs, so garbage the squeeze measured schedules
+// the next run soon rather than in a day.
+func TestSnapshotGarbageBringsMaintenanceForward(t *testing.T) {
+	h := newHarness(t)
+	h.app("db")
+	h.live()
+	if _, err := h.m.TakeSnapshot("db"); err != nil {
+		t.Fatal(err)
+	}
+	h.snapshot()
+	h.run.mu.Lock()
+	h.run.repo(h.snapRepo()).garbage = gib
+	h.run.mu.Unlock()
+	h.m.state.update(func(d *stateData) { d.target(SnapshotTarget).Garbage = gib })
+	h.clock.Add(2 * time.Hour)
+	next := h.clock.Now().Add(time.Hour)
+	h.m.scheduleMaintenance(context.Background(), nil, nil, h.clock.Now(), &next)
+	h.m.workers.Wait()
+	h.snapshot()
+	var at int64
+	h.m.state.view(func(d *stateData) { at = d.Targets[SnapshotTarget].NextMaintain })
+	if want := ms(h.clock.Now().Add(h.m.t.maintainSoon)); at != want {
+		t.Fatalf("next maintenance at %d, want %d (soon)", at, want)
 	}
 }
