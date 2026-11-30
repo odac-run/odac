@@ -2,7 +2,8 @@
 // github.com/coder/websocket (dependency decision in contract 0.8):
 // connect/disconnect, the post-close reconnect window (now + 5s +
 // rand(0..15s)), and the 30s ping heartbeat that terminates the socket when
-// the previous ping never got its pong.
+// the previous ping never got its pong. A close the Hub announced as
+// plan_suspended swaps that window for the long suspendedBackoff ladder.
 package hub
 
 import (
@@ -24,13 +25,42 @@ const (
 	writeTimeout   = 30 * time.Second
 )
 
+// Disconnect reasons the Hub announces in a {"type":"disconnect"} text frame
+// right before it closes the socket with 1008.
+const (
+	reasonPlanSuspended    = "plan_suspended"
+	reasonTokenInvalid     = "token_invalid"
+	reasonSignatureInvalid = "signature_invalid"
+)
+
+// suspendedBackoff is the reconnect ladder while the Hub keeps answering
+// plan_suspended: consecutive suspensions climb one step each and stay on
+// the last. A suspended server lives up to 30 days on the Hub, so these
+// sleeps keep thousands of them near zero load while still coming back on
+// their own once the plan covers them again. The 1h cap bounds how long a
+// user who just paid waits for the server to return.
+var suspendedBackoff = []time.Duration{15 * time.Minute, time.Hour}
+
+// suspendedJitter spreads the agents a single billing run suspended
+// together, so they do not return to the Hub in one burst.
+const suspendedJitter = 0.1
+
+// closeEvent tells onDisconnect why a socket ended: the Hub's announced
+// reason (empty unless it applies to this close), the token the socket
+// authenticated with, and how long until the next attempt.
+type closeEvent struct {
+	reason  string
+	token   string
+	retryIn time.Duration
+}
+
 type wsClient struct {
 	log *logx.Logger
 	now func() time.Time
 
 	onConnect    func()
 	onMessage    func(raw []byte)
-	onDisconnect func()
+	onDisconnect func(ev closeEvent)
 
 	// dial is the test seam; the default dials the real endpoint with the
 	// Authorization header and TLS verification (Node: rejectUnauthorized).
@@ -43,6 +73,15 @@ type wsClient struct {
 	isAlive       bool
 	nextReconnect time.Time
 	closeOnce     *sync.Once
+	token         string // token the current or dialing socket uses
+
+	// closeReason is the reason the Hub announced on the live socket;
+	// closeTrusted marks one that came in a signed frame.
+	closeReason  string
+	closeTrusted bool
+	// suspendedStreak counts consecutive plan_suspended closes; any other
+	// close of an established socket resets it.
+	suspendedStreak int
 }
 
 func newWSClient() *wsClient {
@@ -89,6 +128,7 @@ func (c *wsClient) connect(url, token string) {
 		return
 	}
 	c.dialing = true
+	c.token = token
 	c.mu.Unlock()
 
 	c.log.Log("Connecting to WebSocket: %s", url)
@@ -97,11 +137,13 @@ func (c *wsClient) connect(url, token string) {
 		c.mu.Lock()
 		c.dialing = false
 		if err != nil {
-			c.scheduleReconnectLocked()
+			// A failed dial keeps the suspended streak: the next answer the
+			// Hub gives decides whether the ladder climbs or resets.
+			retryIn := c.scheduleReconnectLocked()
 			c.mu.Unlock()
 			c.log.Log("WebSocket error: %s", err.Error())
 			if c.onDisconnect != nil {
-				c.onDisconnect()
+				c.onDisconnect(closeEvent{token: token, retryIn: retryIn})
 			}
 			return
 		}
@@ -110,6 +152,7 @@ func (c *wsClient) connect(url, token string) {
 		conn.SetReadLimit(16 * 1024 * 1024)
 		c.conn = conn
 		c.isAlive = true
+		c.closeReason, c.closeTrusted = "", false
 		once := &sync.Once{}
 		c.closeOnce = once
 		c.mu.Unlock()
@@ -208,20 +251,50 @@ func (c *wsClient) heartbeat(conn *websocket.Conn, once *sync.Once) {
 	}
 }
 
+// noteCloseReason records the reason a disconnect frame announced. The Hub
+// sends it as a text frame and then closes with 1008, and the read loop
+// handles the frame before it reads the close, so handleClose always sees
+// it. An unsigned reason only counts when that 1008 close follows.
+func (c *wsClient) noteCloseReason(reason string, trusted bool) {
+	c.mu.Lock()
+	c.closeReason, c.closeTrusted = reason, trusted
+	c.mu.Unlock()
+}
+
+// resetBackoff clears any pending reconnect window and the suspended
+// streak: fresh credentials from `odac link` connect on the next tick.
+func (c *wsClient) resetBackoff() {
+	c.mu.Lock()
+	c.nextReconnect = time.Time{}
+	c.suspendedStreak = 0
+	c.mu.Unlock()
+}
+
 func (c *wsClient) handleClose(conn *websocket.Conn, once *sync.Once, cause error) {
 	once.Do(func() {
 		conn.CloseNow()
+		status := websocket.CloseStatus(cause)
 		c.mu.Lock()
 		if c.conn == conn {
 			c.conn = nil
 		}
-		c.scheduleReconnectLocked()
+		ev := closeEvent{token: c.token}
+		if c.closeTrusted || status == websocket.StatusPolicyViolation {
+			ev.reason = c.closeReason
+		}
+		c.closeReason, c.closeTrusted = "", false
+		if ev.reason == reasonPlanSuspended {
+			ev.retryIn = c.scheduleSuspendedLocked()
+		} else {
+			c.suspendedStreak = 0
+			ev.retryIn = c.scheduleReconnectLocked()
+		}
 		c.mu.Unlock()
 		// The cause distinguishes "peer sent close 1008: bad signature" from
 		// a local read failure — without it a server-side rejection and a
 		// dropped TCP conn log identically and are undebuggable.
 		if cause != nil {
-			if status := websocket.CloseStatus(cause); status != -1 {
+			if status != -1 {
 				c.log.Log("WebSocket disconnected (close %s: %s)", fmt.Sprint(int(status)), cause.Error())
 			} else {
 				c.log.Log("WebSocket disconnected (%s)", cause.Error())
@@ -230,12 +303,27 @@ func (c *wsClient) handleClose(conn *websocket.Conn, once *sync.Once, cause erro
 			c.log.Log("WebSocket disconnected")
 		}
 		if c.onDisconnect != nil {
-			c.onDisconnect()
+			c.onDisconnect(ev)
 		}
 	})
 }
 
-func (c *wsClient) scheduleReconnectLocked() {
+func (c *wsClient) scheduleReconnectLocked() time.Duration {
 	delay := 5*time.Second + time.Duration(rand.Int63n(15000))*time.Millisecond
 	c.nextReconnect = c.now().Add(delay)
+	return delay
+}
+
+// scheduleSuspendedLocked arms the next step of suspendedBackoff (plus up
+// to suspendedJitter of it) and climbs the streak.
+func (c *wsClient) scheduleSuspendedLocked() time.Duration {
+	step := c.suspendedStreak
+	if step >= len(suspendedBackoff) {
+		step = len(suspendedBackoff) - 1
+	}
+	base := suspendedBackoff[step]
+	delay := base + time.Duration(rand.Int63n(int64(float64(base)*suspendedJitter)+1))
+	c.suspendedStreak++
+	c.nextReconnect = c.now().Add(delay)
+	return delay
 }

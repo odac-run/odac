@@ -22,6 +22,7 @@ Most architectural invariants live next to the code they govern, in a package-le
 | App manager | `internal/appmgr/AGENTS.md` | Blue-Green/ZDD and host networking, network mode vs isolation, kernel caps, resources, GPU, `app.list` reporting, runtime backfill and overrides, image set and rollback, build tags, networks, config lock and Docker probes, proxy socket dirs |
 | Docker / builder | `internal/docker/AGENTS.md` | builder image refresh, build sandbox and git hardening |
 | Run directories | `internal/rundir/AGENTS.md` | what `/odac` may hold, control socket placement |
+| Hub link | `internal/hub/AGENTS.md` | unsigned disconnect frames and the 1008 close, plan_suspended backoff, token_invalid credential wipe, relink |
 | API | `internal/api/AGENTS.md` | app API grants, actions closed to app tokens, `app.api` validation. **Read it before adding any API action.** |
 
 A new invariant goes into the file of the area it governs (create one, with its `CLAUDE.md` shim, for a new area and add a row here). Only facts that span the whole system belong in section 1.

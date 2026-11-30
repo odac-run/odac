@@ -247,10 +247,11 @@ func New(cfg *config.Store, baseURL string, deps Deps) *Hub {
 		})
 	}
 	h.ws.onMessage = h.handleMessage
-	h.ws.onDisconnect = func() {
+	h.ws.onDisconnect = func(ev closeEvent) {
 		h.log.Log("[Hub] Disconnected from Cloud. Cleaning up active log streams...")
 		h.unsubscribeAllLogs()
 		h.terminals.closeAll()
+		h.applyCloseReason(ev)
 	}
 	return h
 }
@@ -604,6 +605,13 @@ func entryTree(e applog.Entry) jscanon.Obj {
 func (h *Hub) handleMessage(raw []byte) {
 	_, secret := h.hubConfig()
 	if ok, reason := verifyWire(raw, secret, h.now()); !ok {
+		if announced := unsignedDisconnectReason(raw); announced != "" {
+			// The Hub cannot sign these: it rejects the token before it
+			// knows a secret. Held until the 1008 close that follows.
+			h.log.Log("Cloud announced disconnect: %s", announced)
+			h.ws.noteCloseReason(announced, false)
+			return
+		}
 		h.log.Log("WebSocket message verification failed: %s", reason)
 		return
 	}
@@ -622,10 +630,7 @@ func (h *Hub) handleMessage(raw []byte) {
 			display = "unknown"
 		}
 		h.log.Log("Cloud requested disconnect: %s", display)
-		if reason == "token_invalid" || reason == "signature_invalid" {
-			h.log.Log("Authentication credentials invalid, clearing config")
-			h.cfg.Delete("hub")
-		}
+		h.ws.noteCloseReason(reason, true)
 		h.ws.disconnect()
 	case "command":
 		data, _ := msg["data"].(map[string]any)
@@ -643,6 +648,54 @@ func (h *Hub) handleMessage(raw []byte) {
 		// meantime (e.g. app.build_logs.on during that same build).
 		h.spawn(func() { h.processCommand(action, data["payload"], requestID) })
 	}
+}
+
+// unsignedDisconnectReason returns the reason of an unsigned
+// {"type":"disconnect"} frame when it is one the agent acts on, else "".
+// Only the reasons that change reconnect behaviour pass; anything else the
+// Hub announces this way ends in a plain close and the normal window.
+func unsignedDisconnectReason(raw []byte) string {
+	var frame struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(raw, &frame) != nil || frame.Type != "disconnect" {
+		return ""
+	}
+	switch frame.Reason {
+	case reasonPlanSuspended, reasonTokenInvalid:
+		return frame.Reason
+	}
+	return ""
+}
+
+// applyCloseReason acts on the reason a closed socket carried:
+// plan_suspended keeps the credentials and only reports the long wait the
+// client armed; a credential reason deletes config.hub so Check stops
+// dialing until `odac link` stores new credentials.
+func (h *Hub) applyCloseReason(ev closeEvent) {
+	switch ev.reason {
+	case reasonPlanSuspended:
+		h.log.Log("Server suspended due to plan limit; retrying in %s", ev.retryIn.Round(time.Second).String())
+	case reasonTokenInvalid, reasonSignatureInvalid:
+		if h.clearCredentials(ev.token) {
+			h.log.Log("Authentication credentials invalid, clearing config. Run `odac link` to connect again.")
+		}
+	}
+}
+
+// clearCredentials deletes config.hub only while it still holds token, so a
+// late close of an old socket never wipes credentials a newer link stored.
+func (h *Hub) clearCredentials(token string) bool {
+	cleared := false
+	h.cfg.Mutate(func() {
+		current, _ := h.cfg.Map("hub")["token"].(string)
+		if current != "" && current == token {
+			h.cfg.Delete("hub")
+			cleared = true
+		}
+	})
+	return cleared
 }
 
 // handleConfigure ports #handleConfigure: interval overrides from the cloud
