@@ -466,3 +466,20 @@ func TestEnsureNetworkCreatesOnceUnderConcurrentStarts(t *testing.T) {
 		t.Fatalf("networks %v", f.networks)
 	}
 }
+
+// TestStderrKeepsMatchingLinesPastTheTail: an error early in a long load
+// scrolled out of the tail and the load read as clean.
+func TestStderrKeepsMatchingLinesPastTheTail(t *testing.T) {
+	tb := NewStderrTail(64)
+	tb.setKeep(func(l string) bool { return strings.Contains(l, "ERROR:") })
+	tb.Write([]byte("psql: ERROR:  boom\n"))
+	for range 20 {
+		tb.Write([]byte("WARNING: noise noise noise\n"))
+	}
+	tb.Write([]byte("ERROR:  late"))
+	tb.Write([]byte(" one\n"))
+	out := tb.String()
+	if strings.Count(out, "ERROR:  boom") != 1 || strings.Count(out, "ERROR:  late one") != 1 {
+		t.Fatalf("stderr %q", out)
+	}
+}

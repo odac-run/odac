@@ -266,9 +266,13 @@ type DumpSpec struct {
 	// 4 KiB. A load reads more of it, to judge the errors a tool reports
 	// without failing.
 	StderrTail int
-	User       string
-	Labels     map[string]string
-	Limits     Limits
+	// StderrLines keeps the lines of stderr it accepts, from the first on,
+	// beside the tail: a load reports an error and moves on, and the line
+	// that matters can scroll out of any tail.
+	StderrLines func(line string) bool
+	User        string
+	Labels      map[string]string
+	Limits      Limits
 }
 
 // ExitStatus is how a backup container ended.
@@ -514,6 +518,9 @@ func (c *Client) StartDump(ctx context.Context, spec DumpSpec) (*Dump, error) {
 	}
 	if spec.StderrTail > 0 {
 		a.stderr.setMax(spec.StderrTail)
+	}
+	if spec.StderrLines != nil {
+		a.stderr.setKeep(spec.StderrLines)
 	}
 	d := &Dump{attached: a}
 	if len(spec.Stdin) > 0 {
@@ -925,16 +932,60 @@ type tailBuffer struct {
 	mu  sync.Mutex
 	max int
 	buf []byte
+
+	// With keep, total is every byte written, line the one being read and
+	// kept what keep accepted, each with the offset where it ended.
+	keep  func(string) bool
+	total int64
+	line  []byte
+	kept  []keptLine
 }
+
+type keptLine struct {
+	text string
+	end  int64
+}
+
+// Bounds of the lines a tail keeps beside itself.
+const (
+	keptLines   = 100
+	keptLineMax = 1 << 10
+)
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.keep != nil {
+		t.scan(p)
+	}
 	t.buf = append(t.buf, p...)
 	if over := len(t.buf) - t.max; over > 0 {
 		t.buf = bytes.Clone(t.buf[over:])
 	}
 	return len(p), nil
+}
+
+func (t *tailBuffer) scan(p []byte) {
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		chunk := p
+		if i >= 0 {
+			chunk = p[:i]
+		}
+		if room := keptLineMax - len(t.line); room > 0 {
+			t.line = append(t.line, chunk[:min(len(chunk), room)]...)
+		}
+		if i < 0 {
+			t.total += int64(len(p))
+			return
+		}
+		t.total += int64(i + 1)
+		if len(t.kept) < keptLines && t.keep(string(t.line)) {
+			t.kept = append(t.kept, keptLine{string(t.line), t.total})
+		}
+		t.line = t.line[:0]
+		p = p[i+1:]
+	}
 }
 
 func (t *tailBuffer) setMax(n int) {
@@ -943,10 +994,26 @@ func (t *tailBuffer) setMax(n int) {
 	t.mu.Unlock()
 }
 
+func (t *tailBuffer) setKeep(keep func(string) bool) {
+	t.mu.Lock()
+	t.keep = keep
+	t.mu.Unlock()
+}
+
+// String is the tail, after the kept lines that ended before it.
 func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return string(t.buf)
+	start := t.total - int64(len(t.buf))
+	var b strings.Builder
+	for _, k := range t.kept {
+		if k.end <= start {
+			b.WriteString(k.text)
+			b.WriteByte('\n')
+		}
+	}
+	b.Write(t.buf)
+	return b.String()
 }
 
 // AppState is what a backup reads from an app's running container: the
