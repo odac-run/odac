@@ -686,6 +686,23 @@ func (m *Manager) imageCheck(ctx context.Context, a settings.Access, req Restore
 	return img, ""
 }
 
+// recheckImage compares the point's image again once the app is held: a
+// version switch could run while the restore waited for its slot and its
+// safety copy, and the hold is what keeps the next one out.
+func (m *Manager) recheckImage(ap *appPlan) error {
+	if ap.out == nil || ap.out.Image == nil {
+		return nil
+	}
+	cur, ok := m.cfg.Control.AppDefinition(ap.name)
+	if !ok || definitionImage(cur) == ap.out.Image.Current {
+		return nil
+	}
+	if img, blocked := compareImages(ap.out.Image.Point, definitionImage(cur)); blocked {
+		return refusal(settings.CodeImageMismatch, "App %s ran %s when this point was taken and runs %s now. Change its version back before restoring this data.", ap.name, img.Point, img.Current)
+	}
+	return nil
+}
+
 // workDir makes a private directory under <base>/backup/restore.
 func (m *Manager) workDir(name string) (string, error) {
 	root := filepath.Join(m.cfg.BaseDir, "backup", "restore")
@@ -1131,6 +1148,9 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 			j.Apps = append(j.Apps, journalApp{Name: ap.name, WasActive: h.WasActive(), Held: true})
 		}
 		if err := save(); err != nil {
+			return err
+		}
+		if err := m.recheckImage(ap); err != nil {
 			return err
 		}
 	}
@@ -1782,13 +1802,27 @@ func (m *Manager) moveTable(ap *appPlan, pre *pinnedDir, uuid, dest string, dv *
 // order, created apps deleted, and every held app released with the
 // state it had. holds are the holds this process still has; recovery
 // after a restart takes new ones.
+//
+// A rollback that cannot finish leaves the journal for the next start and
+// abandons its holds, so the apps stay stopped and inactive but no lock
+// outlives it. Recovery touches no volume while an app it names exists
+// and cannot be held: it could be running on it.
 func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 	ctl := m.cfg.Control
+	abandon := func(err error) error {
+		for _, h := range holds {
+			h.Abandon()
+		}
+		return err
+	}
 	for _, a := range j.Apps {
 		if holds[a.Name] == nil && (a.Held || a.Created) {
-			h, err := ctl.HoldApp(a.Name)
+			h, err := m.holdForRollback(a.Name)
 			if err != nil {
-				m.log.Warn("Rolling back restore %s: cannot stop %s: %s", j.ID, a.Name, err.Error())
+				if _, exists := ctl.AppDefinition(a.Name); exists {
+					return abandon(fmt.Errorf("cannot stop %s: %w", a.Name, err))
+				}
+				m.log.Warn("Rolling back restore %s: %s is gone: %s", j.ID, a.Name, err.Error())
 				continue
 			}
 			holds[a.Name] = h
@@ -1805,7 +1839,7 @@ func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 		}
 	}
 	if first != nil {
-		return first
+		return abandon(first)
 	}
 	for _, a := range j.Apps {
 		h := holds[a.Name]
@@ -1830,6 +1864,32 @@ func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 	}
 	return nil
 }
+
+// holdForRollback holds an app for a recovery, which runs as the server
+// starts: another operation (an interrupted image change being recovered)
+// can hold the app for a moment, so a busy app is asked again.
+func (m *Manager) holdForRollback(name string) (AppHold, error) {
+	ctx := context.Background()
+	m.mu.Lock()
+	if m.ctx != nil {
+		ctx = m.ctx
+	}
+	m.mu.Unlock()
+	var err error
+	for range holdAttempts {
+		var h AppHold
+		if h, err = m.cfg.Control.HoldApp(name); err == nil {
+			return h, nil
+		}
+		if !sleep(ctx, m.t.holdRetry) {
+			break
+		}
+	}
+	return nil, err
+}
+
+// holdAttempts bounds holdForRollback.
+const holdAttempts = 12
 
 // recoverRestore finishes what a restore left when this server's
 // predecessor stopped or crashed in the middle of it: a committed one is

@@ -144,6 +144,7 @@ type Config struct {
 type timing struct {
 	poll          time.Duration
 	adoptRetry    time.Duration
+	holdRetry     time.Duration
 	dockerRetry   time.Duration
 	loadRetry     time.Duration
 	maxPostpone   time.Duration
@@ -165,6 +166,7 @@ func defaultTiming() timing {
 	return timing{
 		poll:          time.Minute,
 		adoptRetry:    30 * time.Second,
+		holdRetry:     5 * time.Second,
 		dockerRetry:   5 * time.Minute,
 		loadRetry:     5 * time.Minute,
 		maxPostpone:   2 * time.Hour,

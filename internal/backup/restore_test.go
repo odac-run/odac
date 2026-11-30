@@ -32,6 +32,8 @@ type fakeControl struct {
 	deleted []string
 	// onStart sees each held app start, as its database would.
 	onStart func(name string)
+	// onHold runs once an app is held.
+	onHold func(name string)
 }
 
 func newControl(h *harness) *fakeControl {
@@ -66,6 +68,9 @@ func (c *fakeControl) HoldApp(name string) (AppHold, error) {
 	was := c.active[name]
 	c.active[name] = false
 	c.events = append(c.events, "hold "+name)
+	if c.onHold != nil {
+		defer c.onHold(name)
+	}
 	return &fakeHold{c: c, name: name, was: was}, nil
 }
 
@@ -1019,5 +1024,63 @@ func TestApplyServerRestoreFinishesASwapThatDiedAfterTheRename(t *testing.T) {
 	}
 	if p, _ := PendingServerRestore(base); p != nil {
 		t.Fatal("the restore stayed pending")
+	}
+}
+
+// TestRestoreComparesTheImageAgainOnceHeld: a version switch could run
+// while the restore waited for its slot and its safety copy.
+func TestRestoreComparesTheImageAgainOnceHeld(t *testing.T) {
+	s := newRestoreSetup(t)
+	s.ctl.onHold = func(name string) {
+		if name == "db" {
+			s.ctl.defs["db"]["image"] = "postgres:17.1"
+		}
+	}
+	os.WriteFile(filepath.Join(s.pg, "PG_VERSION"), []byte("17-live"), 0o644)
+	if _, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: s.runID, Mode: RestoreInPlace}); err != nil {
+		t.Fatal(err)
+	}
+	res := s.wait()
+	if res.Status != StatusFailed || !strings.Contains(res.Error, "postgres:17.1") || !res.RolledBack {
+		t.Fatalf("restore after a major switch: %+v", res)
+	}
+	if read(t, filepath.Join(s.pg, "PG_VERSION")) != "17-live" {
+		t.Fatal("data was restored into the switched app")
+	}
+}
+
+// TestRecoveryLeavesAVolumeAloneWhileItsAppCannotBeHeld: the app could be
+// running on it; what was held is abandoned and the journal stays.
+func TestRecoveryLeavesAVolumeAloneWhileItsAppCannotBeHeld(t *testing.T) {
+	h := newHarness(t)
+	ctl := newControl(h)
+	h.app("web")
+	h.app("db")
+	h.m.t.holdRetry = 0
+	ctl.defs["web"] = map[string]any{"name": "web", "type": "container"}
+	ctl.busy["web"] = true
+	vol := filepath.Join(h.base, "apps", "web", "data")
+	tag := ".odac-restore-rx"
+	os.MkdirAll(filepath.Join(vol, tag+"-keep"), 0o700)
+	os.WriteFile(filepath.Join(vol, tag+"-keep", "a.txt"), []byte("live"), 0o644)
+	os.WriteFile(filepath.Join(vol, "a.txt"), []byte("restored"), 0o644)
+	j := &restoreJournal{ID: "rx", Mode: RestoreInPlace, Target: "t1", Run: "r", Phase: phaseSwap,
+		Apps:    []journalApp{{Name: "db", WasActive: true, Held: true}, {Name: "web", WasActive: true, Held: true}},
+		Volumes: []*volumeJob{{App: "web", Path: vol, Mode: modeReplace, Phase: volIn, Staging: tag, Keep: tag + "-keep"}}}
+	if err := writeJSON(journalFile(h.base), j); err != nil {
+		t.Fatal(err)
+	}
+	h.m.recoverRestore()
+	if read(t, filepath.Join(vol, "a.txt")) != "restored" {
+		t.Fatal("the volume of an app that could not be stopped was rolled back")
+	}
+	if !ctl.has("abandon db") {
+		t.Fatalf("the hold taken was not given up: %v", ctl.events)
+	}
+	if _, err := os.Stat(journalFile(h.base)); err != nil {
+		t.Fatal("the journal went")
+	}
+	if h.m.recovered() == nil {
+		t.Fatal("restores were left on")
 	}
 }
