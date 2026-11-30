@@ -34,10 +34,12 @@ var keptModules = []string{"server", "backup"}
 // tag and green container exist only on that engine, and Check here would
 // read it as an interrupted switch of its own), buildId names a local build
 // tag (odac-app-<name>:<id>) and, while set, keeps the record out of the
-// runtime backfill. runtimeOverride stays on purpose: it is the operator's
+// runtime backfill, and activeContainerId names a green container the
+// proxy would route to, which only that engine has. runtimeOverride stays
+// on purpose: it is the operator's
 // standing choice of language version, not a fact about an image, and a
 // rebuild here must honour it as the old server did.
-var machineLocalAppFields = []string{"imageChange", "buildId"}
+var machineLocalAppFields = []string{"imageChange", "buildId", "activeContainerId"}
 
 // ServerRestoreRequest names the run whose copy of ODAC's state is
 // restored; Server and Key are as in a RestoreRequest.
@@ -205,17 +207,25 @@ func ApplyServerRestore(base string) (*ServerRestore, error) {
 			continue
 		}
 		live, staged, kept := filepath.Join(base, name), filepath.Join(stage, name), filepath.Join(prev, name)
-		if _, err := os.Lstat(kept); errors.Is(err, os.ErrNotExist) {
-			if err := os.Rename(live, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("backup: set %s aside: %w", live, err)
+		if _, err := os.Lstat(staged); errors.Is(err, os.ErrNotExist) {
+			// A start that died after the swap: the copy is live already,
+			// fixed before it moved.
+			if _, err := os.Lstat(live); err != nil {
+				return nil, fmt.Errorf("backup: %s is neither staged nor live: %w", name, err)
 			}
-		}
-		if err := os.Rename(staged, live); err != nil {
-			return nil, fmt.Errorf("backup: swap in %s: %w", live, err)
-		}
-		if name == "config" {
-			if err := fixRestoredConfig(base, filepath.Join(prev, "config")); err != nil {
-				return nil, err
+		} else {
+			if _, err := os.Lstat(kept); errors.Is(err, os.ErrNotExist) {
+				if err := os.Rename(live, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return nil, fmt.Errorf("backup: set %s aside: %w", live, err)
+				}
+			}
+			if name == "config" {
+				if err := fixRestoredConfig(base, staged, kept); err != nil {
+					return nil, err
+				}
+			}
+			if err := os.Rename(staged, live); err != nil {
+				return nil, fmt.Errorf("backup: swap in %s: %w", live, err)
 			}
 		}
 		sr.Applied = append(sr.Applied, name)
@@ -233,9 +243,10 @@ func ApplyServerRestore(base string) (*ServerRestore, error) {
 // restored app (dropping what its record says about the old server's
 // images, machineLocalAppFields), and drops the backups of the replaced
 // modules, which would otherwise stand in for a restored module that does
-// not parse.
-func fixRestoredConfig(base, previous string) error {
-	config := filepath.Join(base, "config")
+// not parse. config is the restored copy, fixed before it is swapped in;
+// what it holds came out of a repository, so no file in it is written or
+// read through a symlink.
+func fixRestoredConfig(base, config, previous string) error {
 	for _, mod := range keptModules {
 		raw, err := os.ReadFile(filepath.Join(previous, mod+".json"))
 		switch {
@@ -244,7 +255,7 @@ func fixRestoredConfig(base, previous string) error {
 		case err != nil:
 			return err
 		default:
-			if err := os.WriteFile(filepath.Join(config, mod+".json"), raw, 0o600); err != nil {
+			if err := replaceFile(filepath.Join(config, mod+".json"), raw); err != nil {
 				return err
 			}
 		}
@@ -258,10 +269,17 @@ func fixRestoredConfig(base, previous string) error {
 		}
 	}
 	appFile := filepath.Join(config, "app.json")
-	raw, err := os.ReadFile(appFile)
+	st, err := os.Lstat(appFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("backup: the restored %s is not a regular file", appFile)
+	}
+	raw, err := os.ReadFile(appFile)
 	if err != nil {
 		return err
 	}
@@ -282,5 +300,25 @@ func fixRestoredConfig(base, previous string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(appFile, out, 0o600)
+	return replaceFile(appFile, out)
+}
+
+// replaceFile gives name new contents through a rename, which replaces a
+// symlink there instead of writing where it points.
+func replaceFile(name string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(name), ".restore-*")
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), name)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
 }

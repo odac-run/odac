@@ -943,3 +943,81 @@ func TestRestoreInPlaceRefusesAnAppDirectoryThatIsASymlink(t *testing.T) {
 		t.Fatal("the restore wrote into the directory behind the symlink")
 	}
 }
+
+// stageByHand lays out a staged config restore the way StageServerRestore
+// leaves one, with files as given.
+func stageByHand(t *testing.T, base string, files map[string]string) string {
+	t.Helper()
+	stage := filepath.Join(serverRestoreRoot(base), "r1", "config")
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(stage, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeJSON(pendingFile(base), &ServerRestore{ID: "r1", Dirs: []string{"config"}}); err != nil {
+		t.Fatal(err)
+	}
+	return stage
+}
+
+func TestApplyServerRestoreWritesNoFileThroughASymlink(t *testing.T) {
+	base := t.TempDir()
+	live := filepath.Join(base, "config")
+	os.MkdirAll(live, 0o700)
+	os.WriteFile(filepath.Join(live, "server.json"), []byte(`{"server":{"pid":2}}`), 0o600)
+	stage := stageByHand(t, base, map[string]string{
+		"app.json": `{"apps":[{"name":"web","active":true,"activeContainerId":"web-green-1_abcdef12"}]}`,
+	})
+	host := filepath.Join(t.TempDir(), "shadow")
+	os.WriteFile(host, []byte("host"), 0o600)
+	if err := os.Symlink(host, filepath.Join(stage, "server.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyServerRestore(base); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, host) != "host" {
+		t.Fatal("a file behind a restored symlink was overwritten")
+	}
+	if fi, err := os.Lstat(filepath.Join(live, "server.json")); err != nil || !fi.Mode().IsRegular() || read(t, filepath.Join(live, "server.json")) != `{"server":{"pid":2}}` {
+		t.Fatalf("server.json not kept: %v %v", fi, err)
+	}
+	if strings.Contains(read(t, filepath.Join(live, "app.json")), "activeContainerId") {
+		t.Fatal("the old server's green container stayed on the record")
+	}
+}
+
+func TestApplyServerRestoreRefusesASymlinkedAppModule(t *testing.T) {
+	base := t.TempDir()
+	os.MkdirAll(filepath.Join(base, "config"), 0o700)
+	stage := stageByHand(t, base, nil)
+	outside := filepath.Join(t.TempDir(), "app.json")
+	os.WriteFile(outside, []byte(`{"apps":[]}`), 0o600)
+	os.Symlink(outside, filepath.Join(stage, "app.json"))
+	if _, err := ApplyServerRestore(base); err == nil {
+		t.Fatal("a symlinked app module was applied")
+	}
+	if read(t, outside) != `{"apps":[]}` {
+		t.Fatal("the file behind the symlink was rewritten")
+	}
+}
+
+// TestApplyServerRestoreFinishesASwapThatDiedAfterTheRename: the next start
+// finds the staged copy gone and the restored one live, and only records it.
+func TestApplyServerRestoreFinishesASwapThatDiedAfterTheRename(t *testing.T) {
+	base := t.TempDir()
+	stage := stageByHand(t, base, map[string]string{"domain.json": `{"domains":{"a.com":{}}}`})
+	os.MkdirAll(filepath.Join(filepath.Dir(stage), "previous"), 0o700)
+	if err := os.Rename(stage, filepath.Join(base, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if sr, err := ApplyServerRestore(base); err != nil || sr == nil {
+		t.Fatalf("apply: %+v %v", sr, err)
+	}
+	if p, _ := PendingServerRestore(base); p != nil {
+		t.Fatal("the restore stayed pending")
+	}
+}
