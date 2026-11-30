@@ -22,6 +22,7 @@ import (
 // fakeControl plays the app manager for restores.
 type fakeControl struct {
 	h       *harness
+	appsDir string
 	mu      sync.Mutex
 	active  map[string]bool
 	busy    map[string]bool
@@ -93,7 +94,12 @@ func (c *fakeControl) UniqueAppName(base string) string {
 	}
 }
 
-func (c *fakeControl) AppsDir() string { return filepath.Join(c.h.base, "apps") }
+func (c *fakeControl) AppsDir() string {
+	if c.appsDir != "" {
+		return c.appsDir
+	}
+	return filepath.Join(c.h.base, "apps")
+}
 
 func (c *fakeControl) CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) ([]string, error) {
 	old, _ := def["name"].(string)
@@ -901,5 +907,39 @@ func TestRollbackRecordsEachPhaseItLeaves(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(vol, "restored")); !os.IsNotExist(err) {
 		t.Fatal("the restored entry stayed")
+	}
+}
+
+// With the apps directory reached through a symlink, only that part is
+// resolved: an app's directory turned into a symlink to another app's is
+// refused, never followed into the other app's data.
+func TestRestoreInPlaceRefusesAnAppDirectoryThatIsASymlink(t *testing.T) {
+	s := newRestoreSetup(t)
+	link := filepath.Join(s.base, "via")
+	if err := os.Symlink(s.base, link); err != nil {
+		t.Fatal(err)
+	}
+	s.ctl.appsDir = filepath.Join(link, "apps")
+	apps := filepath.Join(s.base, "apps")
+	victim := filepath.Join(apps, "victim")
+	if err := os.Rename(filepath.Join(apps, "web"), victim); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(apps, "web")); err != nil {
+		t.Fatal(err)
+	}
+	s.apps.mu.Lock()
+	app := s.apps.apps["web"]
+	app.Volumes = []consistency.Volume{{Host: filepath.Join(link, "apps", "web", "data"), Container: app.Volumes[0].Container}}
+	s.apps.apps["web"] = app
+	s.apps.mu.Unlock()
+	_, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: s.runID, Apps: []string{"web"}, Mode: RestoreInPlace, SkipSafety: true})
+	if err == nil {
+		if res := s.wait(); res.Status == StatusOK {
+			t.Fatalf("restored through a symlinked app directory: %+v", res)
+		}
+	}
+	if read(t, filepath.Join(victim, "data", "a.txt")) != "v2" {
+		t.Fatal("the restore wrote into the directory behind the symlink")
 	}
 }

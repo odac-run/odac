@@ -1317,8 +1317,11 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 		return fmt.Errorf("backup: app %s is gone", ap.name)
 	}
 	ap.app = app
-	root := m.cfg.Control.AppsDir()
+	rawRoot := m.cfg.Control.AppsDir()
+	root := rawRoot
 	if root != "" {
+		rawRoot = filepath.Clean(rawRoot)
+		root = rawRoot
 		if r, err := filepath.EvalSymlinks(root); err == nil {
 			root = r
 		}
@@ -1343,14 +1346,26 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 		}
 	}
 	used := map[string]bool{}
-	for _, v := range ap.app.Volumes {
+	for i, v := range ap.app.Volumes {
 		name := consistency.DirName(v.Container)
 		path := filepath.Clean(v.Host)
-		if root != "" && !within(path, root) {
+		switch {
+		case root == "" || within(path, root):
+		case within(path, rawRoot):
+			// Only the apps directory's own path is resolved: below it
+			// every element is checked, and resolving one would hide a
+			// symlink an app placed there.
+			rel, _ := filepath.Rel(rawRoot, path)
+			path = filepath.Join(root, rel)
+		default:
+			// A directory the operator chose outside the apps directory.
 			if r, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
 				path = filepath.Join(r, filepath.Base(path))
 			}
 		}
+		// Every later lookup by host path (a dump's file, ClickHouse's
+		// parts) must find this volume under the same name.
+		ap.app.Volumes[i].Host = path
 		vj := &volumeJob{App: ap.name, Path: path, Root: root, source: name}
 		switch {
 		case fresh[v.Container]:
