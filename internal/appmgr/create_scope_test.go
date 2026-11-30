@@ -63,6 +63,50 @@ func TestAppCreatedContainerKeepsItsBindsInItsOwnDirectory(t *testing.T) {
 		if r := fx.m.Create(app, templateWithVolumes([]any{vol(".", "/all")}, configs)); r.Status {
 			t.Fatal("a volume over the configs tree lets the container redirect a config mount")
 		}
+		if r := fx.m.Create(app, templateWithVolumes([]any{vol("configs", "/cfg")}, configs)); r.Status {
+			t.Fatal("a volume on the configs directory lets the container redirect a config mount")
+		}
+	})
+
+	t.Run("two members of one name", func(t *testing.T) {
+		fx := newFixture(t, []any{})
+		payload := templateWithVolumes([]any{vol("data", "/data")}, nil)
+		payload["apps"].(map[string]any)["second"] = map[string]any{"container": "made-by-app", "image": "alpine:3", "volumes": []any{vol("data/x", "/x")}}
+		if r := fx.m.Create(app, payload); r.Status {
+			t.Fatal("two members shared one app directory")
+		}
+		if fx.dock.runCallCount() != 0 || fx.m.isCreating("made-by-app") {
+			t.Fatal("a refused template left a container or a lock behind")
+		}
+	})
+
+	t.Run("a name another create holds", func(t *testing.T) {
+		fx := newFixture(t, []any{})
+		fx.m.tryLockCreating("made-by-app")
+		if r := fx.m.Create(app, templateWithVolumes([]any{vol("data", "/data")}, nil)); r.Status {
+			t.Fatal("a template went on under a lock another create holds")
+		}
+		if !fx.m.isCreating("made-by-app") {
+			t.Fatal("the refused template released the other create's lock")
+		}
+	})
+
+	t.Run("git over a directory left behind", func(t *testing.T) {
+		fx := newFixture(t, []any{})
+		appDir := filepath.Join(fx.m.appsPath(), "kept")
+		if err := os.MkdirAll(filepath.Join(appDir, "data"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(appDir, "data", "db.sqlite"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := fx.m.Create(app, map[string]any{"type": "git", "url": "https://example.com/x.git", "name": "kept"})
+		if msg, _ := r.Message.(string); r.Status || !strings.Contains(msg, "still on disk") {
+			t.Fatalf("an app's git create went on over a directory left behind: %+v", r)
+		}
+		if _, err := os.Stat(filepath.Join(appDir, "data", "db.sqlite")); err != nil {
+			t.Fatalf("the data left behind was removed: %v", err)
+		}
 	})
 
 	// app.delete with purge false keeps the directory, named after the app,
