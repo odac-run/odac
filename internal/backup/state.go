@@ -36,6 +36,8 @@ const (
 	// snapshots is looked up and a sample of the files is read in full,
 	// which checks their hashes. It runs in the maintenance slot.
 	KindVerify = "verify"
+	// KindInit holds a target while the settings initialize or adopt it.
+	KindInit = "init"
 )
 
 // RunRecord is one finished run or maintenance, as the history keeps it

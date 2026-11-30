@@ -596,9 +596,19 @@ func TestDamagedStateIsSetAside(t *testing.T) {
 func TestInitUsesTheCache(t *testing.T) {
 	h := newHarness(t)
 	a, _ := h.set.Access("t1", settings.AccessOptions{Write: true})
-	if _, err := h.m.Init(context.Background(), a); err != nil {
+	if _, err := h.m.Init(context.Background(), "t1", a); err != nil {
 		t.Fatal(err)
 	}
+	// A run holding the target keeps init out: init's owner number
+	// would make the run's own read as a clone's.
+	h.m.mu.Lock()
+	h.m.busy["t1"] = KindBackup
+	h.m.mu.Unlock()
+	var se *settings.Error
+	if _, err := h.m.Init(context.Background(), "t1", a); !errors.As(err, &se) || se.Code != settings.CodeInUse {
+		t.Fatalf("init beside a run: %v", err)
+	}
+	h.m.free("t1", KindBackup)
 	c := h.run.ops(proto.OpInit)
 	if len(c) != 1 || c[0].req.Repo.CacheDir == "" || c[0].req.Repo.Owner == nil {
 		t.Fatalf("init %+v", c)

@@ -43,7 +43,11 @@ type ConfigStore interface {
 // manager implements it with the runner; Access is complete except for
 // the cache, which is the manager's.
 type Initializer interface {
-	Init(ctx context.Context, a Access) (*proto.Result, error)
+	// Init runs init on target id, which the manager refuses while a run
+	// holds the target: init claims the next owner number, and a run
+	// that has reserved its own and not yet written it would then read
+	// as a clone.
+	Init(ctx context.Context, id string, a Access) (*proto.Result, error)
 }
 
 // Locator tells whether a host is this server, which is what makes a

@@ -67,7 +67,7 @@ func TestDockerManager(t *testing.T) {
 	ctx := context.Background()
 	for _, id := range []string{"t1", "t2"} {
 		a, _ := h.set.Access(id, settings.AccessOptions{Write: true})
-		if _, err := m.Init(ctx, a); err != nil {
+		if _, err := m.Init(ctx, id, a); err != nil {
 			t.Fatalf("init %s: %v", id, err)
 		}
 	}
@@ -222,7 +222,7 @@ func TestDockerSnapshot(t *testing.T) {
 	}
 
 	a, _ := h.set.Access("t1", settings.AccessOptions{Write: true})
-	if _, err := m.Init(ctx, a); err != nil {
+	if _, err := m.Init(ctx, "t1", a); err != nil {
 		t.Fatalf("init t1: %v", err)
 	}
 	m.cfg.Now = time.Now

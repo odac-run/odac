@@ -29,7 +29,7 @@ type fakeInit struct {
 	fail  error
 }
 
-func (f *fakeInit) Init(_ context.Context, a Access) (*proto.Result, error) {
+func (f *fakeInit) Init(_ context.Context, _ string, a Access) (*proto.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, a)

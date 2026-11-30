@@ -231,7 +231,7 @@ func (m *Manager) ensureStore(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		_, err = m.Init(ctx, a)
+		_, err = m.runInit(ctx, a)
 		return err
 	}
 	err := init()

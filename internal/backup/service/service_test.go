@@ -28,7 +28,7 @@ type fakeInit struct {
 	calls int
 }
 
-func (f *fakeInit) Init(context.Context, settings.Access) (*proto.Result, error) {
+func (f *fakeInit) Init(context.Context, string, settings.Access) (*proto.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
