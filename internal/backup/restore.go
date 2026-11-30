@@ -1634,10 +1634,23 @@ func (m *Manager) crashCheck(container string, base int) func(context.Context) e
 // attachParts moves each frozen part into its table's detached directory
 // and attaches it. The tables were made again with their UUIDs, so a part
 // stored under store/<prefix>/<uuid>/ belongs to the table with that UUID.
+// ClickHouse runs by now and can write both trees, so every step goes
+// through directories held open from the volume's trusted root, never a
+// path a symlink could send elsewhere.
 func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, load *consistency.Load) error {
 	root := consistency.ClickHouseRoot(ap.app)
 	staging, ok := consistency.HostPath(ap.app, root+"/"+partsStaging(p))
-	if !ok || !isDir(staging) {
+	if !ok {
+		return nil
+	}
+	sv := ap.volumeHolding(staging)
+	if sv == nil {
+		return fmt.Errorf("backup: ClickHouse's parts of %s are not on a volume this restore holds", ap.name)
+	}
+	if err := checkPath(sv.trusted(), staging); err != nil {
+		return err
+	}
+	if !isDir(staging) {
 		return nil
 	}
 	tables, disk, err := load.Tables(ctx)
@@ -1648,42 +1661,102 @@ func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, 
 	if !ok {
 		return fmt.Errorf("backup: ClickHouse's disk %s is not on a volume", disk)
 	}
-	v := ap.volumeHolding(staging)
+	dv := ap.volumeHolding(data)
+	if dv == nil {
+		return fmt.Errorf("backup: ClickHouse's disk %s is not on a volume this restore holds", disk)
+	}
+	store, err := openPinned(sv.trusted(), filepath.Join(staging, "store"))
+	if errors.Is(err, os.ErrNotExist) {
+		return os.RemoveAll(staging)
+	}
+	if err != nil {
+		return err
+	}
+	defer store.Close()
 	parts := map[string][]string{}
-	store := filepath.Join(staging, "store")
-	prefixes, _ := entries(store)
+	prefixes, err := store.names()
+	if err != nil {
+		return err
+	}
+	slices.Sort(prefixes)
 	for _, pre := range prefixes {
-		uuids, _ := entries(filepath.Join(store, pre))
-		for _, uuid := range uuids {
-			ref := tables[uuid]
-			names, _ := entries(filepath.Join(store, pre, uuid))
-			if ref == "" {
-				if len(names) > 0 {
-					ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("ClickHouse parts of table %s have no table to go to", uuid))
-				}
-				continue
-			}
-			detached := filepath.Join(data, "store", pre, uuid, "detached")
-			if err := ensureDir(v.Root, detached, 0o750); err != nil {
-				return err
-			}
-			if st, err := os.Stat(filepath.Dir(detached)); err == nil && os.Geteuid() == 0 {
-				if uid, gid, ok := ownerOf(st); ok {
-					os.Lchown(detached, uid, gid)
-				}
-			}
-			for _, part := range names {
-				if err := os.Rename(filepath.Join(store, pre, uuid, part), filepath.Join(detached, part)); err != nil {
-					return fmt.Errorf("backup: move ClickHouse part %s: %w", part, err)
-				}
-				parts[ref] = append(parts[ref], part)
-			}
+		if err := m.moveParts(ap, store, pre, filepath.Join(data, "store", pre), dv, tables, parts); err != nil {
+			return err
 		}
 	}
 	if err := load.Attach(ctx, parts); err != nil {
 		return err
 	}
+	if err := checkPath(sv.trusted(), staging); err != nil {
+		return err
+	}
 	return os.RemoveAll(staging)
+}
+
+// moveParts moves the parts of one store prefix into their tables'
+// detached directories under dest.
+func (m *Manager) moveParts(ap *appPlan, store *pinnedDir, pre, dest string, dv *volumeJob, tables map[string]string, parts map[string][]string) error {
+	src, err := store.sub(pre)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	uuids, err := src.names()
+	if err != nil {
+		return err
+	}
+	slices.Sort(uuids)
+	for _, uuid := range uuids {
+		if err := m.moveTable(ap, src, uuid, filepath.Join(dest, uuid), dv, tables, parts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) moveTable(ap *appPlan, pre *pinnedDir, uuid, dest string, dv *volumeJob, tables map[string]string, parts map[string][]string) error {
+	src, err := pre.sub(uuid)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	names, err := src.names()
+	if err != nil {
+		return err
+	}
+	slices.Sort(names)
+	ref := tables[uuid]
+	if ref == "" {
+		if len(names) > 0 {
+			ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("ClickHouse parts of table %s have no table to go to", uuid))
+		}
+		return nil
+	}
+	detached := filepath.Join(dest, "detached")
+	if err := ensureDir(dv.trusted(), detached, 0o750); err != nil {
+		return err
+	}
+	table, err := openPinned(dv.trusted(), dest)
+	if err != nil {
+		return err
+	}
+	defer table.Close()
+	dst, err := table.sub("detached")
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	dst.chownLike(table)
+	for _, part := range names {
+		if !src.isDir(part) {
+			return fmt.Errorf("%w: ClickHouse part %s of table %s is not a directory", ErrUnsafePath, part, uuid)
+		}
+		if err := src.moveTo(part, dst); err != nil {
+			return fmt.Errorf("backup: move ClickHouse part %s: %w", part, err)
+		}
+		parts[ref] = append(parts[ref], part)
+	}
+	return nil
 }
 
 // rollback undoes a restore from its journal: volumes back in reverse

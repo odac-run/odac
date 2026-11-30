@@ -136,6 +136,15 @@ func ensureDir(root, p string, perm os.FileMode) error {
 }
 
 func (v *volumeJob) staging() string { return filepath.Join(v.Path, v.Staging) }
+
+// trusted is where a walk to a path inside v may start: the restore's
+// trusted root, or the volume itself when it lies outside that root.
+func (v *volumeJob) trusted() string {
+	if v.Root != "" && within(v.Path, v.Root) {
+		return v.Root
+	}
+	return v.Path
+}
 func (v *volumeJob) keep() string {
 	if v.Beside {
 		return filepath.Join(filepath.Dir(v.Path), v.Keep)
