@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	scpLikeURL  = regexp.MustCompile(`^[a-zA-Z0-9_\-.]+@[a-zA-Z0-9.\-_]+:`)
+	scpLikeURL  = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_\-.]*@[a-zA-Z0-9._][a-zA-Z0-9.\-_]*:`)
 	commitShaRE = regexp.MustCompile(`^[a-fA-F0-9]{6,40}$`)
 	// greenSuffix matches the green container name suffix produced by
 	// generateRuntimeID: `<appName>-green-<13+digit-ms>_<8-hex>`.

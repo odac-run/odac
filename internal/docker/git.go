@@ -101,7 +101,7 @@ func credentialOrigin(remote, token string) string {
 // would read another config through it.
 const resetConfigScript = `test -d .git && test ! -L .git && test ! -e .git/commondir ` +
 	`|| { echo "Refusing to fetch: .git is not a plain repository directory." >&2; exit 1; }; ` +
-	`rm -f .git/config .git/config.worktree && ` +
+	`rm -f .git/config .git/config.worktree .git/FETCH_HEAD && ` +
 	`printf '[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n' > .git/config && ` +
 	`git config remote.origin.url "$GIT_REMOTE_URL" && ` +
 	`git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' && `
@@ -133,10 +133,10 @@ func (c *Client) CloneRepo(url, branch, targetDir, token string, buildLog BuildL
 	c.log.Log("[Git] Cloning %s (branch: %s) into isolated sandbox...", url, branchLabel)
 
 	env := append([]string{"GIT_REMOTE_URL=" + url}, gitEnv(url, token)...)
-	gitCmd := `git clone --depth 1 "$GIT_REMOTE_URL" .`
+	gitCmd := `git clone --depth 1 -- "$GIT_REMOTE_URL" .`
 	if branch != "" {
 		env = append(env, "GIT_BRANCH="+branch)
-		gitCmd = `git clone --depth 1 --branch "$GIT_BRANCH" "$GIT_REMOTE_URL" .`
+		gitCmd = `git clone --depth 1 --branch "$GIT_BRANCH" -- "$GIT_REMOTE_URL" .`
 	}
 
 	head, err := c.runGitSandbox(context.Background(), gitCmd, env, targetDir, token, buildLog, "clone")
@@ -191,9 +191,12 @@ func (c *Client) FetchRepo(url, branch, targetDir, token, commitSha string, buil
 	}
 	env = append(env, gitEnv(url, token)...)
 
-	gitCmd := `git fetch --depth 1 origin "$GIT_BRANCH" && git reset --hard "origin/$GIT_BRANCH"`
+	// The reset names FETCH_HEAD, never a ref: the compile step writes the
+	// clone, and a tag or branch it planted as origin/<branch> (or as the
+	// commit's short hex) would win over the remote-tracking ref.
+	gitCmd := `git fetch --depth 1 -- origin "$GIT_BRANCH" && git reset --hard FETCH_HEAD --`
 	if commitSha != "" {
-		gitCmd = `git fetch --depth 1 origin "$GIT_COMMIT_SHA" && git reset --hard "$GIT_COMMIT_SHA"`
+		gitCmd = `git fetch --depth 1 -- origin "$GIT_COMMIT_SHA" && git reset --hard FETCH_HEAD --`
 	}
 	if url != "" {
 		env = append(env, "GIT_REMOTE_URL="+url)

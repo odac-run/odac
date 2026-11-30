@@ -257,3 +257,17 @@ func TestCreateLogSummaryKeepsSecretsOut(t *testing.T) {
 		t.Errorf("summary = %s, want %s", raw, want)
 	}
 }
+
+func TestValidGitURLRefusesAnOptionLookingRemote(t *testing.T) {
+	for u, ok := range map[string]bool{
+		"git@github.com:o/r.git":        true,
+		"-ccredential.a@b:c.helper=!sh": false,
+		"-utouch@h:x":                   false,
+		"git@-oProxyCommand=x:r":        false,
+		"https://github.com/o/r":        true,
+	} {
+		if validGitURL(u, true) != ok {
+			t.Errorf("%q: want %v", u, ok)
+		}
+	}
+}
