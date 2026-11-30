@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -649,6 +650,15 @@ func TestSelfSignedGenerationAndReuse(t *testing.T) {
 	}
 	if cert.Subject.CommonName != "Odac" {
 		t.Fatalf("CN = %s", cert.Subject.CommonName)
+	}
+	if cert.PublicKeyAlgorithm != x509.ECDSA {
+		t.Fatalf("key algorithm = %s, want ECDSA", cert.PublicKeyAlgorithm)
+	}
+	if cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign != 0 {
+		t.Fatal("bootstrap certificate can sign certificates")
+	}
+	if _, err := tls.LoadX509KeyPair(crtPath, keyPath); err != nil {
+		t.Fatalf("pair does not load: %v", err)
 	}
 	if !fileExists(keyPath) {
 		t.Fatal("key missing")
