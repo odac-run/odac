@@ -909,6 +909,10 @@ func (m *Manager) acquireRestore(ctx context.Context, target string) error {
 	}()
 	for {
 		m.mu.Lock()
+		if m.released {
+			m.mu.Unlock()
+			return errReleased
+		}
 		if !m.backupSlot && m.busy[target] == "" {
 			m.backupSlot = true
 			m.busy[target] = KindRestore

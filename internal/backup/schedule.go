@@ -284,9 +284,24 @@ func (m *Manager) targetBusy(target string) bool {
 // tracked goroutine. The next run time is written first, so a run handed
 // over in an update is not started again by the next server.
 func (m *Manager) startBackup(ctx context.Context, c candidate, now time.Time) {
-	if m.isReleased() {
+	// The slot is claimed before the state is written: a restore waiting
+	// for it may take it while the write runs.
+	m.mu.Lock()
+	if m.released || m.backupSlot || len(m.restoreWait) > 0 || m.busy[c.job.Target] != "" {
+		m.mu.Unlock()
 		return
 	}
+	m.backupSlot = true
+	m.busy[c.job.Target] = KindBackup
+	m.workers.Add(1)
+	m.mu.Unlock()
+	started := false
+	defer func() {
+		if !started {
+			m.free(c.job.Target, KindBackup)
+			m.workers.Done()
+		}
+	}()
 	rs := runSpec{job: c.job, run: newRunID(now), trigger: triggerSchedule, scheduled: c.due}
 	switch {
 	case c.follow != nil:
@@ -311,15 +326,10 @@ func (m *Manager) startBackup(ctx context.Context, c candidate, now time.Time) {
 	if err != nil {
 		m.log.Error("Failed to save the backup state: %s", err.Error())
 	}
-	m.mu.Lock()
-	if m.released {
-		m.mu.Unlock()
+	if m.isReleased() {
 		return
 	}
-	m.backupSlot = true
-	m.busy[c.job.Target] = KindBackup
-	m.workers.Add(1)
-	m.mu.Unlock()
+	started = true
 	go func() {
 		defer m.workers.Done()
 		defer m.free(c.job.Target, KindBackup)

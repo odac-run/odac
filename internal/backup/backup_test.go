@@ -866,3 +866,28 @@ func TestStopWhileSchedulingHasNoWorkerRace(t *testing.T) {
 		h.m.Stop()
 	}
 }
+
+// A restore that started waiting for the slot while the schedule picked a
+// backup keeps it: the backup claims the slot before writing its state,
+// and never over a waiting restore.
+func TestStartBackupDoesNotTakeASlotARestoreWaitsFor(t *testing.T) {
+	h := newHarness(t)
+	h.app("web")
+	j := h.job("j1", "t1", 60, "web")
+	h.m.mu.Lock()
+	h.m.restoreWait["t1"] = 1
+	h.m.mu.Unlock()
+	h.m.startBackup(context.Background(), candidate{job: j}, h.clock.Now())
+	h.m.workers.Wait()
+	h.m.mu.Lock()
+	slot, busy := h.m.backupSlot, h.m.busy["t1"]
+	h.m.mu.Unlock()
+	if slot || busy != "" {
+		t.Fatalf("slot %v, target %q", slot, busy)
+	}
+	h.m.state.view(func(d *stateData) {
+		if js := d.Jobs[j.ID]; js != nil && js.Running != "" {
+			t.Fatalf("a run was marked running: %+v", js)
+		}
+	})
+}
