@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"syscall"
 
 	"github.com/kopia/kopia/fs"
 	"github.com/kopia/kopia/fs/localfs"
@@ -98,6 +99,10 @@ var ErrUnsafeEntry = errors.New("engine: snapshot entry leads outside the restor
 type guardedOutput struct {
 	*restore.FilesystemOutput
 	dirs sync.Map // relative path -> verified real directory
+	// claimed holds every path an entry was written at: entries of one
+	// directory are restored in parallel, so two of the same name would
+	// both find nothing there.
+	claimed sync.Map
 }
 
 func (g *guardedOutput) check(rel string, leaf bool) error {
@@ -119,6 +124,9 @@ func (g *guardedOutput) check(rel string, leaf bool) error {
 		g.dirs.Store(dir, true)
 	}
 	if leaf {
+		if _, dup := g.claimed.LoadOrStore(rel, true); dup {
+			return fmt.Errorf("%w: %q is restored twice", ErrUnsafeEntry, rel)
+		}
 		if _, err := os.Lstat(filepath.Join(g.TargetPath, filepath.FromSlash(rel))); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: %q is restored twice", ErrUnsafeEntry, rel)
 		}
@@ -154,8 +162,15 @@ func (g *guardedOutput) FinishDirectory(ctx context.Context, rel string, e fs.Di
 	if err := g.check(rel, false); err != nil {
 		return err
 	}
+	if rel != "" {
+		// Its attributes are set through the path, which follows a
+		// symlink.
+		if st, err := os.Lstat(filepath.Join(g.TargetPath, filepath.FromSlash(rel))); err != nil || !st.IsDir() {
+			return fmt.Errorf("%w: %q is not a directory", ErrUnsafeEntry, rel)
+		}
+	}
 	err := g.FilesystemOutput.FinishDirectory(ctx, rel, e)
-	if err != nil && rel == "" {
+	if err != nil && rel == "" && errors.Is(err, syscall.EROFS) {
 		if _, serr := os.Lstat(g.TargetPath + localfs.ShallowEntrySuffix); errors.Is(serr, os.ErrNotExist) {
 			return nil
 		}
@@ -229,23 +244,27 @@ func (r *Repo) RestoreStream(ctx context.Context, id string, w io.Writer) (int64
 }
 
 func emptyOrAbsent(dir string) error {
-	f, err := os.Open(dir)
+	lst, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("engine: restore target: %w", err)
 	}
-	defer f.Close()
-	fi, err := f.Stat()
+	if !lst.IsDir() {
+		return ErrTargetNotEmpty
+	}
+	f, err := os.Open(dir)
 	if err != nil {
 		return fmt.Errorf("engine: restore target: %w", err)
 	}
-	if !fi.IsDir() {
+	defer f.Close()
+	names, err := f.Readdirnames(1)
+	if len(names) > 0 {
 		return ErrTargetNotEmpty
 	}
-	if names, _ := f.Readdirnames(1); len(names) > 0 {
-		return ErrTargetNotEmpty
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("engine: restore target: %w", err)
 	}
 	return nil
 }
