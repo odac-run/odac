@@ -681,3 +681,12 @@ func TestHostLocator(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckHostPathRefusesADirectoryAboveODACsData(t *testing.T) {
+	protected := ProtectedPaths("/app/.odac", "/data/odac")
+	for p, ok := range map[string]bool{"/data": false, "/data/odac/x": false, "/data/backups": true, "/database": true} {
+		if _, err := checkHostPath(p, protected); (err == nil) != ok {
+			t.Errorf("%s: %v", p, err)
+		}
+	}
+}
