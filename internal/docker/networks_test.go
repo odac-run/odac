@@ -219,3 +219,19 @@ func TestGetStatusHidesPrivateNetwork(t *testing.T) {
 		t.Errorf("networks = %v", got)
 	}
 }
+
+// A green container is named once: one whose start failed is never
+// replaced by name, and was left behind for good.
+func TestRunAppStartFailureRemovesContainer(t *testing.T) {
+	f := newFakeAPI()
+	f.images["img"] = image.InspectResponse{}
+	f.startErrs = []error{errors.New("port is already allocated")}
+	c := newTestClient(t, f)
+	ok, err := c.RunApp("web-green-1700000000000_abcdef12", RunOptions{Image: "img"}, nil, nil)
+	if ok || err == nil {
+		t.Fatalf("ok=%v err=%v", ok, err)
+	}
+	if len(f.removed) == 0 || f.removed[len(f.removed)-1] != f.created[0].ID {
+		t.Errorf("created container not removed: %v", f.removed)
+	}
+}

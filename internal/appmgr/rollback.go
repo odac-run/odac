@@ -276,11 +276,10 @@ func (m *Manager) rollbackBlueGreen(sw *imageSwitch, id float64, name, greenName
 			return err
 		},
 	})
+	// A green that never started or already exited is left over too.
 	removeGreen := func() {
-		if status := m.deps.Docker.GetStatus(greenName); status.Running {
-			m.deps.Docker.Stop(greenName)
-			m.deps.Docker.Remove(greenName)
-		}
+		m.deps.Docker.Stop(greenName)
+		m.deps.Docker.Remove(greenName)
 		m.cleanupGreenArtifacts(greenName)
 	}
 	if m.appDeleted(id) {

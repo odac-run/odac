@@ -603,12 +603,11 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 			logCtrl.Finalize(false)
 		}
 		// Cleanup a leaked green container if ZDD failed mid-flight.
+		// A green that never started or already exited is left over too.
 		if greenName != "" {
-			if status := m.deps.Docker.GetStatus(greenName); status.Running {
-				m.log.Log("ZDD Cleanup: Removing leaked temporary container %s due to redeploy abort.", greenName)
-				m.deps.Docker.Stop(greenName)
-				m.deps.Docker.Remove(greenName)
-			}
+			m.log.Log("ZDD Cleanup: Removing temporary container %s due to redeploy abort.", greenName)
+			m.deps.Docker.Stop(greenName)
+			m.deps.Docker.Remove(greenName)
 			m.cleanupGreenArtifacts(greenName)
 		}
 		m.set(idNum, map[string]any{"status": "errored"})

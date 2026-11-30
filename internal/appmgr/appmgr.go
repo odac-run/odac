@@ -236,7 +236,9 @@ func (r *runtimeStream) end() {
 	if r.stopStream != nil {
 		r.stopStream()
 	}
-	r.ctrl.End()
+	if r.ctrl != nil {
+		r.ctrl.End()
+	}
 }
 
 // New builds the Manager. logsRoot is <baseDir>/logs (applog's root).
