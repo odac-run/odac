@@ -1488,6 +1488,12 @@ func (m *Manager) placeExtras(ctx context.Context, p *restorePlan, ap *appPlan) 
 			}
 			dest = host
 		default:
+			// Parts of another local disk are stored, but the load attaches
+			// only what it finds under the default disk: say so, or the
+			// tables on that disk come back empty without a word.
+			if strings.HasPrefix(s.Source.Name, "clickhouse-parts-") {
+				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("the MergeTree parts of a ClickHouse disk other than default (%s) are not restored; their tables come back without that data", s.Source.Name))
+			}
 			continue
 		}
 		v := ap.volumeHolding(dest)

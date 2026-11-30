@@ -715,3 +715,62 @@ func TestPostgresRefusesALineBreakInTheUser(t *testing.T) {
 		t.Fatalf("plan %+v", pl)
 	}
 }
+
+// TestClickHouseWithThousandsOfTablesStaysWithinOneArgument: a --query
+// argument past Linux's 128 KiB limit failed the start with E2BIG, so the
+// freeze, unfreeze and attach run in batches and a long dump script goes
+// in on stdin.
+func TestClickHouseWithThousandsOfTablesStaysWithinOneArgument(t *testing.T) {
+	lines := []string{`{"k":"disk","name":"default","path":"/var/lib/clickhouse/","type":"Local"}`, `{"k":"db","name":"analytics","engine":"Atomic"}`}
+	for i := range 3000 {
+		lines = append(lines, fmt.Sprintf(`{"k":"table","db":"analytics","name":"events_%04d","engine":"MergeTree"}`, i))
+	}
+	listing := strings.Join(lines, "\n")
+	var ran []string
+	f := &fakeProber{answer: func(tool string, args []string, stdin string) (string, error) {
+		if tool != "clickhouse-client" {
+			return "", fmt.Errorf("%w: %s", ErrToolMissing, tool)
+		}
+		if args[0] == "--version" {
+			return "ClickHouse client version 24.8", nil
+		}
+		q := args[len(args)-1]
+		ran = append(ran, q)
+		if strings.Contains(q, "system.disks") {
+			return listing, nil
+		}
+		return "", nil
+	}}
+	p, _ := NewPlanner(Config{Prober: f, AvailableMemory: func() (int64, error) { return 8 << 30, nil }, RemoveAll: func(string) error { return nil }})
+	app := App{Name: "ch", Container: "ch", Image: "clickhouse/clickhouse-server:24.8",
+		Env: map[string]string{"CLICKHOUSE_PASSWORD": "pw"}, Volumes: []Volume{{Host: "/app/apps/ch/data", Container: "/var/lib/clickhouse"}}}
+	pl, err := p.Plan(context.Background(), app, "run-1")
+	if err != nil || pl.Dump == nil {
+		t.Fatalf("plan %+v, %v", pl, err)
+	}
+	for _, a := range pl.Dump.Spec.Cmd {
+		if len(a) > chArgMax {
+			t.Fatalf("dump argument of %d bytes", len(a))
+		}
+	}
+	if pl.Dump.Spec.Cmd[2] != secretLinesScript || !strings.Contains(string(pl.Dump.Spec.Stdin), "SHOW CREATE TABLE `analytics`.`events_2999`") {
+		t.Fatalf("the long script is not on stdin: %q", pl.Dump.Spec.Cmd)
+	}
+	ran = nil
+	if err := pl.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ran) < 2 {
+		t.Fatalf("%d freeze queries", len(ran))
+	}
+	frozen := 0
+	for _, q := range ran {
+		if len(q) > chArgMax+len("--query=") {
+			t.Fatalf("freeze query of %d bytes", len(q))
+		}
+		frozen += strings.Count(q, " FREEZE ")
+	}
+	if frozen != 3000 {
+		t.Fatalf("%d tables frozen", frozen)
+	}
+}

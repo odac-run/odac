@@ -462,18 +462,20 @@ func (l *Load) Attach(ctx context.Context, parts map[string][]string) error {
 		refs = append(refs, ref)
 	}
 	sort.Strings(refs)
-	var b strings.Builder
+	var stmts []string
 	for _, ref := range refs {
 		names := append([]string(nil), parts[ref]...)
 		sort.Strings(names)
 		for _, part := range names {
-			fmt.Fprintf(&b, "ALTER TABLE %s ATTACH PART %s;\n", ref, chString(part))
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ATTACH PART %s;\n", ref, chString(part)))
 		}
 	}
-	q := *l.ready
-	q.argv = append(q.argv[:len(q.argv)-1:len(q.argv)-1], "--multiquery", "--query="+b.String())
-	if _, err := l.p.cfg.Prober.Run(ctx, q.spec(l.app)); err != nil {
-		return fmt.Errorf("consistency: attach ClickHouse parts: %w", err)
+	for _, batch := range chBatches(stmts) {
+		q := *l.ready
+		q.argv = append(q.argv[:len(q.argv)-1:len(q.argv)-1], "--multiquery", "--query="+batch)
+		if _, err := l.p.cfg.Prober.Run(ctx, q.spec(l.app)); err != nil {
+			return fmt.Errorf("consistency: attach ClickHouse parts: %w", err)
+		}
 	}
 	return nil
 }
