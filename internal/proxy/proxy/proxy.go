@@ -581,7 +581,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isWebSocket := isWebSocketUpgrade(r.Header)
 
 	// ── 103 Early Hints: send learned preload hints before proxying ──
-	if !identified && !isWebSocket && r.Method == http.MethodGet {
+	// HTTP/1.x is skipped: browsers act on 103 only over h2/h3, and some
+	// HTTP/1.1 clients and middleboxes take an unexpected 1xx as the final response.
+	if !identified && !isWebSocket && r.Method == http.MethodGet && r.ProtoMajor >= 2 {
 		p.hints.Send(w, host, r.URL.Path)
 	}
 

@@ -470,6 +470,42 @@ func TestLearnedHintsLeaveTheFinalResponseToTheApp(t *testing.T) {
 	}
 }
 
+func TestLearnedHintsSkipHTTP1Clients(t *testing.T) {
+	p, h2 := newEdgeFront(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Link", "</a.css>; rel=preload")
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("hello"))
+	})
+	h1 := httptest.NewTLSServer(p)
+	t.Cleanup(h1.Close)
+
+	interimOver := func(front *httptest.Server, wantProto int) int {
+		var n int
+		ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
+			Got1xxResponse: func(code int, _ textproto.MIMEHeader) error {
+				if code == http.StatusEarlyHints {
+					n++
+				}
+				return nil
+			},
+		})
+		for range 3 {
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+"/page", nil)
+			if resp := edgeDo(t, front, req); resp.ProtoMajor != wantProto {
+				t.Fatalf("front spoke HTTP/%d, want HTTP/%d", resp.ProtoMajor, wantProto)
+			}
+		}
+		return n
+	}
+
+	if n := interimOver(h1, 1); n != 0 {
+		t.Fatalf("HTTP/1.1 client received %d early hints", n)
+	}
+	if interimOver(h2, 2) == 0 {
+		t.Fatal("HTTP/2 client received no early hints, so this test proved nothing")
+	}
+}
+
 func TestHintsConcurrentLearnAndSend(t *testing.T) {
 	hs := NewHintsStore()
 	defer hs.Stop()
