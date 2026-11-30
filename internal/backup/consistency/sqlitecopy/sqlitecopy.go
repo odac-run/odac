@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"modernc.org/sqlite"
+
+	"odac/internal/backup/plainfile"
 )
 
 // HeaderSize is how much of a file Detect reads.
@@ -83,7 +85,7 @@ func Detect(path string) (Header, bool, error) {
 // detect is Detect returning the file it read, open, when it is a
 // database.
 func detect(path string) (*os.File, Header, bool, error) {
-	f, err := openPlain(path)
+	f, err := plainfile.Open(path)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
 			return nil, Header{}, false, nil
