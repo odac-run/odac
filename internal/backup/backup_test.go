@@ -901,3 +901,29 @@ func TestStartBackupDoesNotTakeASlotARestoreWaitsFor(t *testing.T) {
 		}
 	})
 }
+
+// TestBusyHostPostponesAFollowUpWithinALimit: a follow-up's job has its next
+// run a period away, and the postponement was read only from due jobs, so
+// on a busy host the follow-up waited until it expired.
+func TestBusyHostPostponesAFollowUpWithinALimit(t *testing.T) {
+	h := newHarness(t)
+	h.app("db")
+	h.job("j1", "t1", 60, "db")
+	h.m.state.update(func(d *stateData) {
+		d.job("j1").Next = ms(h.clock.Now().Add(12 * time.Hour))
+		d.FollowUps = map[string]*followUp{"j1": {Run: "20261122T090000Z-aaaaaa", Apps: []string{"db"},
+			Until: ms(h.clock.Now().Add(24 * time.Hour)), Scheduled: ms(h.clock.Now())}}
+	})
+	h.m.cfg.Load = func() sysinfo.Load { return sysinfo.Load{Cores: 2, Load1: 9} }
+	h.m.schedule(context.Background())
+	h.m.workers.Wait()
+	if len(h.run.ops(proto.OpBackup)) != 0 {
+		t.Fatal("a busy host ran the follow-up")
+	}
+	h.clock.Add(h.m.t.maxPostpone + time.Minute)
+	h.m.schedule(context.Background())
+	h.m.workers.Wait()
+	if len(h.run.ops(proto.OpBackup)) != 1 {
+		t.Fatal("the follow-up was postponed past its limit")
+	}
+}
