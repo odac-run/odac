@@ -410,6 +410,9 @@ func TestLoadFailureNamesTheTool(t *testing.T) {
 		f.mu.Lock()
 		f.waitCodes[f.created[0].ID] = 3
 		f.mu.Unlock()
+		// A real container exits only once feed has killed it or the tool
+		// gave up; the fake's wait answers at once.
+		<-d.fed
 		_, err = io.ReadAll(d)
 		d.Close()
 		if err == nil || !strings.Contains(err.Error(), c.want) {
