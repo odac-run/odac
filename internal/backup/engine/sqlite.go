@@ -115,8 +115,16 @@ func (r *Repo) copySQLite(ctx context.Context, root string) (*sqliteSet, error) 
 			set.remove()
 			return nil, err
 		}
-		fi, err := os.Stat(p)
-		if err != nil || !roomFor(dir, fi.Size()) {
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		// The copy holds what the WAL has not checkpointed yet too.
+		need := fi.Size()
+		if wal, err := os.Lstat(p + "-wal"); err == nil && wal.Mode().IsRegular() {
+			need += wal.Size()
+		}
+		if !roomFor(dir, need) {
 			continue
 		}
 		dst := filepath.Join(dir, strconv.Itoa(i))
