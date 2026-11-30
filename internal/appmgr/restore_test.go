@@ -165,6 +165,10 @@ func TestRenameHosts(t *testing.T) {
 		"the db is down":               "the db-2 is down",
 		"HOSTS=db;cache":               "HOSTS=db-2;cache-2",
 		"postgres://u:p@db-old:5432/x": "postgres://u:p@db-old:5432/x",
+		// A user named like the app is userinfo, not a host.
+		"postgres://db:pw@db:5432/db": "postgres://db:pw@db-2:5432/db",
+		"db:pw@db:5432":               "db:pw@db-2:5432",
+		"mongodb://db@db,cache/x":     "mongodb://db@db-2,cache-2/x",
 	} {
 		if got := RenameHosts(in, r); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)

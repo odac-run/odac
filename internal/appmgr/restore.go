@@ -524,7 +524,7 @@ func RenameHosts(s string, renames map[string]string) string {
 	var b strings.Builder
 	i := 0
 	for i < len(s) {
-		if hostStart(s, i) {
+		if hostStart(s, i) && !userinfo(s, i) {
 			j := i
 			for j < len(s) && nameChar(s[j]) {
 				j++
@@ -556,6 +556,24 @@ func hostStart(s string, i int) bool {
 		return true
 	case '/':
 		return i >= 2 && s[i-2] == '/'
+	}
+	return false
+}
+
+// userinfo reports a name at i that an "@" follows within the same
+// authority: "postgres://postgres:pw@postgres" names the user postgres
+// first, which must keep its name when the host is renamed.
+func userinfo(s string, i int) bool {
+	if i > 0 && s[i-1] == '@' {
+		return false
+	}
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '@':
+			return true
+		case '/', '?', '#', ',', ';', ' ':
+			return false
+		}
 	}
 	return false
 }
