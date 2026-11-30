@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -177,7 +178,7 @@ func (p *Planner) loadPostgres(ctx context.Context, app App, l *Load) error {
 	if !ok {
 		return errors.New("consistency: no Postgres password in the container's environment (POSTGRES_PASSWORD)")
 	}
-	if err := plainSecret(auth.password); err != nil {
+	if err := plainSecrets(auth.user, auth.password); err != nil {
 		return err
 	}
 	if tool, _, err := p.tool(ctx, app, "psql"); err != nil {
@@ -190,7 +191,7 @@ func (p *Planner) loadPostgres(ctx context.Context, app App, l *Load) error {
 		db = auth.db
 	}
 	base := []string{"psql", "--host=127.0.0.1", "--port=" + strconv.Itoa(auth.port), "--username=" + auth.user, "--no-password", "--dbname=" + db, "-X", "-q"}
-	c := command{env: []string{"PGAPPNAME=odac-restore", "PGCONNECT_TIMEOUT=10"}}
+	c := command{env: []string{"PGAPPNAME=odac-restore", "PGCONNECT_TIMEOUT=10", "PGOPTIONS=" + postgresLoadOptions(auth.superuser), "LC_MESSAGES=C"}}
 	if auth.password != "" {
 		c.env = append(c.env, "PGPASSFILE="+secretFile)
 		c.secret = []byte("*:*:*:" + pgpassField(auth.user) + ":" + pgpassField(auth.password) + "\n")
@@ -205,18 +206,48 @@ func (p *Planner) loadPostgres(ctx context.Context, app App, l *Load) error {
 	load := c
 	load.argv = append(append([]string{}, base...), "--variable=ON_ERROR_STOP=0")
 	s := load.loadSpec(app)
+	s.StderrLines = postgresProblem
 	l.Spec = &s
 	l.Judge = judgePostgres
 	return nil
 }
 
+// postgresLoadOptions are a load's server settings: the judge reads
+// English, and notices only push errors out of the stderr it reads.
+// lc_messages is a superuser's setting, and anyone else asking for it is
+// refused the connection.
+func postgresLoadOptions(superuser bool) string {
+	if superuser {
+		return "-c client_min_messages=warning -c lc_messages=C"
+	}
+	return "-c client_min_messages=warning"
+}
+
+// postgresInitMade is what the image's init made before the load: the
+// emptied volume starts with its roles, its databases and the public
+// schema, which pg_dumpall creates again. Anything else already there is
+// a conflict.
+var postgresInitMade = regexp.MustCompile(`ERROR:\s+(role|database|extension) "[^"]*" already exists|ERROR:\s+schema "public" already exists`)
+
+// postgresProblem is a psql stderr line that fails a load. A failed
+// \connect prints FATAL and "Previous connection kept", and then loads the
+// next database into the one before it; a failed COPY leaves its data to
+// be read as "invalid command" lines.
+func postgresProblem(line string) bool {
+	for _, mark := range []string{"ERROR:", "FATAL:", "PANIC:", "Previous connection kept", "invalid command"} {
+		if strings.Contains(line, mark) {
+			return !postgresInitMade.MatchString(line)
+		}
+	}
+	return false
+}
+
 func judgePostgres(stderr string) error {
 	var bad []string
 	for _, line := range strings.Split(stderr, "\n") {
-		if !strings.Contains(line, "ERROR:") || strings.Contains(line, "already exists") {
-			continue
+		if postgresProblem(line) {
+			bad = append(bad, strings.TrimSpace(line))
 		}
-		bad = append(bad, strings.TrimSpace(line))
 	}
 	if len(bad) == 0 {
 		return nil
@@ -431,18 +462,20 @@ func (l *Load) Attach(ctx context.Context, parts map[string][]string) error {
 		refs = append(refs, ref)
 	}
 	sort.Strings(refs)
-	var b strings.Builder
+	var stmts []string
 	for _, ref := range refs {
 		names := append([]string(nil), parts[ref]...)
 		sort.Strings(names)
 		for _, part := range names {
-			fmt.Fprintf(&b, "ALTER TABLE %s ATTACH PART %s;\n", ref, chString(part))
+			stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ATTACH PART %s;\n", ref, chString(part)))
 		}
 	}
-	q := *l.ready
-	q.argv = append(q.argv[:len(q.argv)-1:len(q.argv)-1], "--multiquery", "--query="+b.String())
-	if _, err := l.p.cfg.Prober.Run(ctx, q.spec(l.app)); err != nil {
-		return fmt.Errorf("consistency: attach ClickHouse parts: %w", err)
+	for _, batch := range chBatches(stmts) {
+		q := *l.ready
+		q.argv = append(q.argv[:len(q.argv)-1:len(q.argv)-1], "--multiquery", "--query="+batch)
+		if _, err := l.p.cfg.Prober.Run(ctx, q.spec(l.app)); err != nil {
+			return fmt.Errorf("consistency: attach ClickHouse parts: %w", err)
+		}
 	}
 	return nil
 }

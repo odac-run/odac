@@ -28,7 +28,7 @@ var volatileTrees = []string{"/tmp", "/var/tmp", "/dev/shm"}
 var systemRoots = []string{"/", "/home", "/mnt", "/media", "/opt", "/root", "/srv", "/var", "/var/lib"}
 
 // ProtectedPaths returns the host paths of ODAC's own data that no target
-// may be at or inside: the base directory as this process sees it, and the
+// may be at, inside or above: the base directory as this process sees it, and the
 // host directory its container's /app comes from.
 func ProtectedPaths(baseDir, hostRoot string) []string {
 	var out []string
@@ -71,7 +71,7 @@ func checkHostPath(p string, protected []string) (string, error) {
 		}
 	}
 	for _, own := range protected {
-		if within(p, own) {
+		if within(p, own) || within(own, p) {
 			return "", invalid("%s holds ODAC's own data and cannot be a backup target.", p)
 		}
 	}

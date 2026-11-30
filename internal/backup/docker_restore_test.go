@@ -145,7 +145,7 @@ func TestDockerRestorePostgres(t *testing.T) {
 	h.m = m
 	ctx := context.Background()
 	a, _ := h.set.Access("t1", settings.AccessOptions{Write: true})
-	if _, err := m.Init(ctx, a); err != nil {
+	if _, err := m.Init(ctx, "t1", a); err != nil {
 		t.Fatalf("init: %v", err)
 	}
 	h.clock = &clock{t: time.Now()}

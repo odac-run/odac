@@ -357,3 +357,51 @@ func TestListServersS3(t *testing.T) {
 		fake.mu.Unlock()
 	})
 }
+
+// TestOwnerWebDAVAtTheServerRoot: a target at the WebDAV root used to make
+// the client's base "//", which no server names the collection by.
+func TestOwnerWebDAVAtTheServerRoot(t *testing.T) {
+	h := &webdav.Handler{FileSystem: webdav.NewMemFS(), LockSystem: webdav.NewMemLS()}
+	var paths []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	checkOwnerProtocol(t, Storage{WebDAV: &WebDAVStorage{URL: srv.URL + "/" + ownerID + "/" + RepositoryDir}})
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range paths {
+		if strings.HasPrefix(p, "//") {
+			t.Fatalf("request to %s", p)
+		}
+	}
+}
+
+// TestOwnerReadsStopAtTheSizeLimit: an ownership file is another server's
+// object, and the helper's memory is bounded.
+func TestOwnerReadsStopAtTheSizeLimit(t *testing.T) {
+	ctx := context.Background()
+	big := []byte(strings.Repeat("x", ownerMaxSize+1))
+	fake := &fakeS3{objects: map[string][]byte{"bucket/odac/" + ownerID + "/" + OwnerFile: big}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	s3st := Storage{S3: &S3Storage{Endpoint: strings.TrimPrefix(srv.URL, "http://"), Region: "us-east-1", Bucket: "bucket",
+		Prefix: "odac/" + ownerID + "/" + RepositoryDir + "/", AccessKeyID: "id", SecretAccessKey: "secret", DisableTLS: true}}
+	if _, err := ReadOwner(ctx, s3st, ownerID); !errors.Is(err, errOwnerTooLarge) {
+		t.Fatalf("s3: %v", err)
+	}
+	h := &webdav.Handler{FileSystem: webdav.NewMemFS(), LockSystem: webdav.NewMemLS()}
+	dav := httptest.NewServer(h)
+	defer dav.Close()
+	h.FileSystem.Mkdir(ctx, "/"+ownerID, 0o700)
+	f, _ := h.FileSystem.OpenFile(ctx, "/"+ownerID+"/"+OwnerFile, os.O_CREATE|os.O_WRONLY, 0o600)
+	f.Write(big)
+	f.Close()
+	if _, err := ReadOwner(ctx, Storage{WebDAV: &WebDAVStorage{URL: dav.URL + "/" + ownerID + "/" + RepositoryDir}}, ownerID); !errors.Is(err, errOwnerTooLarge) {
+		t.Fatalf("webdav: %v", err)
+	}
+}

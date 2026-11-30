@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"odac/internal/docker"
 )
@@ -335,6 +339,14 @@ func TestMySQL(t *testing.T) {
 	if cmd[3] != "mariadb-dump" || slices.Contains(cmd, "--set-gtid-purged=OFF") || !slices.Contains(cmd, "--databases") || slices.Contains(cmd, "--all-databases") {
 		t.Errorf("mariadb app user cmd %q", cmd)
 	}
+	// The database name is the app's to set: it ends the options, so a
+	// name like an option stays a name.
+	app.Env["MARIADB_DATABASE"] = "--defaults-file=/tmp/x"
+	pl = plan(t, newPlanner(t, maria, 8<<30), app)
+	cmd = pl.Dump.Spec.Cmd
+	if !slices.Equal(cmd[len(cmd)-3:], []string{"--databases", "--", "--defaults-file=/tmp/x"}) {
+		t.Errorf("database name not after the options: %q", cmd)
+	}
 
 	failing := &fakeProber{answer: func(tool string, args []string, _ string) (string, error) {
 		if tool == "mysqldump" {
@@ -504,12 +516,12 @@ func TestClickHouse(t *testing.T) {
 	hidesSecret(t, pl.Dump.Spec, "a<b&c")
 	var dirs []string
 	for _, d := range pl.Dirs {
-		dirs = append(dirs, d.Name+"="+d.Path+"/"+d.Consistency)
+		dirs = append(dirs, d.Name+"="+d.Path+"/"+d.Consistency+"@"+d.Root)
 	}
 	want := []string{
-		"clickhouse-parts=/app/apps/ch/data/shadow/odac_run_1/" + Consistent,
-		"clickhouse-access=/app/apps/ch/data/access/" + Live,
-		"files-etc-clickhouse-server-config.d=/app/apps/ch/conf/" + Live,
+		"clickhouse-parts=/app/apps/ch/data/shadow/odac_run_1/" + Consistent + "@/app/apps/ch/data",
+		"clickhouse-access=/app/apps/ch/data/access/" + Live + "@/app/apps/ch/data",
+		"files-etc-clickhouse-server-config.d=/app/apps/ch/conf/" + Live + "@",
 	}
 	if !slices.Equal(dirs, want) {
 		t.Errorf("dirs %q\nwant %q", dirs, want)
@@ -651,5 +663,114 @@ func TestFilesPlanReadsEveryVolume(t *testing.T) {
 	}}, CrashConsistent)
 	if plan.Dump != nil || len(plan.Dirs) != 1 || plan.Dirs[0].Consistency != CrashConsistent || plan.Dirs[0].Name != dirName("/var/lib/postgresql/data") {
 		t.Fatalf("plan %+v", plan)
+	}
+}
+
+func TestLinkFreeRefusesASymlinkBelowTheRoot(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "shadow")); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkFree(root, filepath.Join(root, "shadow", "odac_r1")); err == nil {
+		t.Error("a symlinked shadow directory passed")
+	}
+	if err := linkFree(root, filepath.Join(root, "access", "x")); err != nil {
+		t.Errorf("a missing directory: %v", err)
+	}
+	if err := linkFree(root, filepath.Dir(root)); err == nil {
+		t.Error("a path above the root passed")
+	}
+}
+
+type hangingDumper struct{}
+
+func (hangingDumper) StartDump(context.Context, docker.DumpSpec) (io.ReadCloser, error) {
+	r, _ := io.Pipe()
+	return r, nil
+}
+
+// A probe whose command hangs ends at its context, as the context's
+// error rather than a database warning.
+func TestProbeEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := NewProber(hangingDumper{}, docker.Limits{}).Run(ctx, docker.DumpSpec{Cmd: []string{"x"}})
+	var ce *CommandError
+	if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ce) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// TestPostgresRefusesALineBreakInTheUser: the user shares the password
+// file's line, so a line break there adds an entry.
+func TestPostgresRefusesALineBreakInTheUser(t *testing.T) {
+	f := &fakeProber{answer: has("pg_dumpall", "pg_dump")}
+	app := App{Name: "db", Container: "db", Image: "postgres:16", ImageID: "sha256:pg",
+		Env:     map[string]string{"POSTGRES_USER": "app\n*:*:*:x", "POSTGRES_PASSWORD": "pw"},
+		Volumes: []Volume{{Host: "/app/apps/db/data", Container: "/var/lib/postgresql/data"}}}
+	pl := plan(t, newPlanner(t, f, 8<<30), app)
+	if pl.Dump != nil || !warned(pl, WarnCredentials) {
+		t.Fatalf("plan %+v", pl)
+	}
+}
+
+// TestClickHouseWithThousandsOfTablesStaysWithinOneArgument: a --query
+// argument past Linux's 128 KiB limit failed the start with E2BIG, so the
+// freeze, unfreeze and attach run in batches and a long dump script goes
+// in on stdin.
+func TestClickHouseWithThousandsOfTablesStaysWithinOneArgument(t *testing.T) {
+	lines := []string{`{"k":"disk","name":"default","path":"/var/lib/clickhouse/","type":"Local"}`, `{"k":"db","name":"analytics","engine":"Atomic"}`}
+	for i := range 3000 {
+		lines = append(lines, fmt.Sprintf(`{"k":"table","db":"analytics","name":"events_%04d","engine":"MergeTree"}`, i))
+	}
+	listing := strings.Join(lines, "\n")
+	var ran []string
+	f := &fakeProber{answer: func(tool string, args []string, stdin string) (string, error) {
+		if tool != "clickhouse-client" {
+			return "", fmt.Errorf("%w: %s", ErrToolMissing, tool)
+		}
+		if args[0] == "--version" {
+			return "ClickHouse client version 24.8", nil
+		}
+		q := args[len(args)-1]
+		ran = append(ran, q)
+		if strings.Contains(q, "system.disks") {
+			return listing, nil
+		}
+		return "", nil
+	}}
+	p, _ := NewPlanner(Config{Prober: f, AvailableMemory: func() (int64, error) { return 8 << 30, nil }, RemoveAll: func(string) error { return nil }})
+	app := App{Name: "ch", Container: "ch", Image: "clickhouse/clickhouse-server:24.8",
+		Env: map[string]string{"CLICKHOUSE_PASSWORD": "pw"}, Volumes: []Volume{{Host: "/app/apps/ch/data", Container: "/var/lib/clickhouse"}}}
+	pl, err := p.Plan(context.Background(), app, "run-1")
+	if err != nil || pl.Dump == nil {
+		t.Fatalf("plan %+v, %v", pl, err)
+	}
+	for _, a := range pl.Dump.Spec.Cmd {
+		if len(a) > chArgMax {
+			t.Fatalf("dump argument of %d bytes", len(a))
+		}
+	}
+	if pl.Dump.Spec.Cmd[2] != secretLinesScript || !strings.Contains(string(pl.Dump.Spec.Stdin), "SHOW CREATE TABLE `analytics`.`events_2999`") {
+		t.Fatalf("the long script is not on stdin: %q", pl.Dump.Spec.Cmd)
+	}
+	ran = nil
+	if err := pl.Prepare(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(ran) < 2 {
+		t.Fatalf("%d freeze queries", len(ran))
+	}
+	frozen := 0
+	for _, q := range ran {
+		if len(q) > chArgMax+len("--query=") {
+			t.Fatalf("freeze query of %d bytes", len(q))
+		}
+		frozen += strings.Count(q, " FREEZE ")
+	}
+	if frozen != 3000 {
+		t.Fatalf("%d tables frozen", frozen)
 	}
 }

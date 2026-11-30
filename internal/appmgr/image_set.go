@@ -242,16 +242,23 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 		return imageFailure(ImageBusy, false, "App %s is already being processed.", name)
 	}
 	defer m.unlockProcessing(idNum)
-	// Re-check active once locked in case Stop completed between the read
-	// above and claiming the lock.
+	// Re-check once locked: a Stop or another switch may have completed
+	// between the read above and claiming the lock.
+	var pending bool
+	recorded := current
 	m.cfg.View(func() {
 		if app := m.getLocked(idNum); app != nil {
 			active = app["active"] == true
 			prevStatus = app["status"]
+			recorded, _ = app["image"].(string)
+			pending = app[imageChangeKey] != nil
 		} else {
 			active = false
 		}
 	})
+	if pending || recorded != current {
+		return imageFailure(ImageBusy, false, "An earlier image change of %s is not settled yet.", name)
+	}
 	if !active {
 		return imageFailure(ImageInvalid, false, "App %s is stopped. Start it before changing its image.", name)
 	}
@@ -267,8 +274,30 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 		return imageFailure(ImagePullFailed, false, "Docker is not available.")
 	}
 
-	// Step 1: the pull, with the old container untouched.
+	// Step 1: the pull, with the old container untouched. What a failure
+	// returns to is the running container's image, else what the record's
+	// reference names now (the image Check would start).
 	before := m.deps.Docker.GetStatus(name)
+	prevID := before.ImageID
+	if prevID == "" {
+		if cur, err := m.deps.Docker.ImageMeta(current); err == nil {
+			prevID = cur.ID
+		}
+	}
+	text := switchText{op: "Image change", to: target, back: current, during: "the image change"}
+	// A re-pull of the record's own tag moves it before anything stops, so
+	// the switch is recorded first: a restart during the pull or the
+	// snapshot then tags the previous image back.
+	var sw *imageSwitch
+	if sameReference(current, target) && p.Pull && prevID != "" {
+		sw = m.beginSwitch(name, idNum, current, prevID, map[string]any{"image": target}, text)
+	}
+	abort := func() {
+		if sw != nil {
+			sw.abort()
+		}
+		restoreStatus()
+	}
 	pullCtx, cancel := context.WithDeadline(context.Background(), minTime(deadline, time.Now().Add(m.imagePullTimeout)))
 	err := m.deps.Docker.PullImage(pullCtx, target, p.Pull)
 	// Read before cancel: the daemon's error for an aborted pull is a
@@ -276,7 +305,7 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 	timedOut := errors.Is(pullCtx.Err(), context.DeadlineExceeded)
 	cancel()
 	if err != nil {
-		restoreStatus()
+		abort()
 		if timedOut {
 			return imageFailure(ImagePullFailed, false, "Pulling %s did not finish in time.", target)
 		}
@@ -284,16 +313,19 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 	}
 	meta, err := m.deps.Docker.ImageMeta(target)
 	if err != nil || meta.ID == "" {
-		restoreStatus()
+		abort()
 		return imageFailure(ImagePullFailed, false, "Image %s is not available locally after the pull.", target)
 	}
 	if m.appDeleted(idNum) {
+		if sw != nil {
+			sw.settle()
+		}
 		return imageFailure(ImageStartFailed, false, "App was deleted during the image change.")
 	}
 
 	// Step 2: nothing to do when the same tag still resolves to what runs.
 	if sameReference(current, target) && before.ImageID == meta.ID {
-		restoreStatus()
+		abort()
 		m.log.Log("Image of %s is unchanged (%s)", name, meta.ID)
 		return ImageSetResult{Success: true}
 	}
@@ -305,20 +337,20 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 	snapRun, refusal := m.switchSnapshot(name, deadline, meta.Healthcheck, p.RequireSnapshot)
 	if refusal != "" {
 		// A re-pull of the record's own tag moved it; nothing else changed.
-		if sameReference(current, target) && before.ImageID != "" && before.ImageID != meta.ID {
-			if err := m.deps.Docker.TagImage(before.ImageID, current); err != nil {
+		if sw == nil && sameReference(current, target) && prevID != "" && prevID != meta.ID {
+			if err := m.deps.Docker.TagImage(prevID, current); err != nil {
 				m.log.Error("Could not restore the tag %s for %s: %s", current, name, err.Error())
 			}
 		}
-		restoreStatus()
+		abort()
 		return imageFailure(ImageSnapshot, false, "%s", refusal)
 	}
 
 	// Step 4: keep the previous image reachable, then record the change on
 	// disk before anything stops.
-	sw := m.beginSwitch(name, idNum, current, before.ImageID, map[string]any{"image": target}, switchText{
-		op: "Image change", to: target, back: current, during: "the image change",
-	})
+	if sw == nil {
+		sw = m.beginSwitch(name, idNum, current, prevID, map[string]any{"image": target}, text)
+	}
 	rollback := func(reason, cause string) ImageSetResult {
 		f := sw.rollback(reason, cause)
 		out := imageFailure(f.reason, f.rolledBack, "%s", f.message)

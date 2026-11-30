@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -183,6 +184,53 @@ func (r *Runner) Run(ctx context.Context, inv Invocation) (*proto.Result, error)
 	if inv.Request == nil {
 		return nil, errors.New("runner: no request")
 	}
+	res, err := r.run(ctx, inv)
+	return res, maskError(err, invocationSecrets(inv))
+}
+
+// invocationSecrets are the values a run's errors must never show: Docker
+// repeats a share's mount options, password included, when the mount
+// fails, and the helper's stderr is not masked by the helper.
+func invocationSecrets(inv Invocation) []string {
+	s := inv.Request.Secrets()
+	if inv.Target != nil && inv.Target.Share != nil {
+		s = append(s, inv.Target.Share.Password)
+	}
+	return s
+}
+
+// maskError hides secrets in err's text, keeping what it wraps for
+// errors.Is and errors.As.
+func maskError(err error, secrets []string) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	masked := msg
+	for _, sec := range secrets {
+		if len(sec) >= minSecret {
+			masked = strings.ReplaceAll(masked, sec, "***")
+		}
+	}
+	if masked == msg {
+		return err
+	}
+	return &maskedError{msg: masked, err: err}
+}
+
+// minSecret matches the helper's own masking: shorter values would mask
+// ordinary words.
+const minSecret = 4
+
+type maskedError struct {
+	msg string
+	err error
+}
+
+func (e *maskedError) Error() string { return e.msg }
+func (e *maskedError) Unwrap() error { return e.err }
+
+func (r *Runner) run(ctx context.Context, inv Invocation) (*proto.Result, error) {
 	if inv.Handler.Stream != nil {
 		return nil, errors.New("runner: the stream comes from Dump")
 	}
@@ -203,6 +251,9 @@ func (r *Runner) Run(ctx context.Context, inv Invocation) (*proto.Result, error)
 
 	req, p, err := r.start(runCtx, inv)
 	if err != nil {
+		if r.isReleased() && ctx.Err() == nil {
+			return nil, ErrReleased
+		}
 		return nil, err
 	}
 

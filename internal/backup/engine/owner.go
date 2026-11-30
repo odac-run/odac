@@ -19,6 +19,7 @@ import (
 	"github.com/kopia/kopia/repo/blob/s3"
 	"github.com/studio-b12/gowebdav"
 
+	"odac/internal/backup/plainfile"
 	"odac/internal/serverid"
 )
 
@@ -183,7 +184,7 @@ func ownerFileOf(ctx context.Context, st Storage, id string) (ownerFile, error) 
 		if path.Base(p) != RepositoryDir || path.Base(path.Dir(p)) != id {
 			return nil, layout
 		}
-		u.Path = path.Dir(path.Dir(p)) + "/"
+		u.Path = strings.TrimSuffix(path.Dir(path.Dir(p)), "/") + "/"
 		u.RawPath = ""
 		cli := gowebdav.NewClient(u.String(), st.WebDAV.Username, st.WebDAV.Password)
 		cli.SetTimeout(davTimeout)
@@ -195,13 +196,10 @@ func ownerFileOf(ctx context.Context, st Storage, id string) (ownerFile, error) 
 
 type fsOwner struct{ dir string }
 
+// read refuses a symlink or a FIFO: on a shared disk another server's
+// directory is written by that server.
 func (f fsOwner) read(context.Context) ([]byte, error) {
-	file, err := os.Open(filepath.Join(f.dir, OwnerFile))
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	return io.ReadAll(io.LimitReader(file, ownerMaxSize))
+	return plainfile.ReadSmall(filepath.Join(f.dir, OwnerFile), ownerMaxSize)
 }
 
 // write replaces the file through a rename, so a crash leaves the old
@@ -248,19 +246,47 @@ type blobOwner struct{ st blob.Storage }
 
 func (b blobOwner) read(ctx context.Context) ([]byte, error) {
 	defer b.st.Close(ctx)
-	var buf outputBuffer
+	buf := cappedBuffer{max: ownerMaxSize}
 	err := b.st.GetBlob(ctx, OwnerFile, 0, -1, &buf)
+	if buf.over {
+		return nil, errOwnerTooLarge
+	}
 	if errors.Is(err, blob.ErrBlobNotFound) {
 		return nil, os.ErrNotExist
 	}
 	if err != nil {
 		return nil, err
 	}
-	if buf.Len() > ownerMaxSize {
-		return nil, errors.New("ownership file too large")
-	}
 	return buf.Bytes(), nil
 }
+
+var errOwnerTooLarge = errors.New("ownership file too large")
+
+// cappedBuffer stops a read past max bytes instead of holding all of it:
+// the helper's memory is bounded, and the object is another server's. The
+// buffer is a field, not embedded, so io.Copy cannot reach its ReadFrom.
+type cappedBuffer struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.max {
+		b.over = true
+		return 0, errOwnerTooLarge
+	}
+	return b.buf.Write(p)
+}
+
+func (b *cappedBuffer) Reset() {
+	b.buf.Reset()
+	b.over = false
+}
+
+func (b *cappedBuffer) Length() int { return b.buf.Len() }
+
+func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
 
 func (b blobOwner) write(ctx context.Context, data []byte) error {
 	defer b.st.Close(ctx)
@@ -291,12 +317,17 @@ type davOwner struct {
 }
 
 func (d davOwner) read(context.Context) ([]byte, error) {
-	b, err := d.cli.Read(d.dir + OwnerFile)
+	rc, err := d.cli.ReadStream(d.dir + OwnerFile)
 	if gowebdav.IsErrNotFound(err) {
 		return nil, os.ErrNotExist
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, ownerMaxSize+1))
 	if err == nil && len(b) > ownerMaxSize {
-		return nil, errors.New("ownership file too large")
+		return nil, errOwnerTooLarge
 	}
 	return b, err
 }

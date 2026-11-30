@@ -252,7 +252,10 @@ func (h *Hub) Auth(code any) api.Result {
 			// Node throws an Error caught by the same catch block below.
 			terr = throwError("%s", lang.T("Invalid authentication response format"))
 		} else {
-			h.cfg.Set("hub", map[string]any{"token": token, "secret": secret})
+			h.cfg.Mutate(func() {
+				h.cfg.Set("hub", map[string]any{"token": token, "secret": secret})
+			})
+			h.ws.resetBackoff()
 			h.log.Log("Odac authenticated!")
 			return api.Res(true, lang.T("Authentication successful"))
 		}

@@ -144,6 +144,7 @@ type Config struct {
 type timing struct {
 	poll          time.Duration
 	adoptRetry    time.Duration
+	holdRetry     time.Duration
 	dockerRetry   time.Duration
 	loadRetry     time.Duration
 	maxPostpone   time.Duration
@@ -165,6 +166,7 @@ func defaultTiming() timing {
 	return timing{
 		poll:          time.Minute,
 		adoptRetry:    30 * time.Second,
+		holdRetry:     5 * time.Second,
 		dockerRetry:   5 * time.Minute,
 		loadRetry:     5 * time.Minute,
 		maxPostpone:   2 * time.Hour,
@@ -432,7 +434,19 @@ func (m *Manager) request(op string, a settings.Access, read bool) (*proto.Reque
 }
 
 // Init runs init on a target for the settings (settings.Initializer).
-func (m *Manager) Init(ctx context.Context, a settings.Access) (*proto.Result, error) {
+func (m *Manager) Init(ctx context.Context, id string, a settings.Access) (*proto.Result, error) {
+	m.mu.Lock()
+	if m.busy[id] != "" || m.restoreWait[id] > 0 {
+		m.mu.Unlock()
+		return nil, refusal(settings.CodeInUse, "A backup, restore or maintenance is using this target. Try again once it has finished.")
+	}
+	m.busy[id] = KindInit
+	m.mu.Unlock()
+	defer m.free(id, KindInit)
+	return m.runInit(ctx, a)
+}
+
+func (m *Manager) runInit(ctx context.Context, a settings.Access) (*proto.Result, error) {
 	r, err := m.currentRunner()
 	if err != nil {
 		return nil, err

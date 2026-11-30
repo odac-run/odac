@@ -24,9 +24,12 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"modernc.org/sqlite"
+
+	"odac/internal/backup/plainfile"
 )
 
 // HeaderSize is how much of a file Detect reads.
@@ -69,27 +72,76 @@ func Parse(h []byte, size int64) (Header, bool) {
 // database, so a directory walk opens only those.
 func Candidate(size int64) bool { return size >= 512 && size%512 == 0 }
 
-// Detect reads the header of the file at path.
+// Detect reads the header of the file at path. A symlink or anything but
+// a regular file is no database.
 func Detect(path string) (Header, bool, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return Header{}, false, err
+	f, hd, ok, err := detect(path)
+	if f != nil {
+		f.Close()
 	}
-	defer f.Close()
+	return hd, ok, err
+}
+
+// detect is Detect returning the file it read, open, when it is a
+// database.
+func detect(path string) (*os.File, Header, bool, error) {
+	f, err := plainfile.Open(path)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, Header{}, false, nil
+		}
+		return nil, Header{}, false, err
+	}
 	fi, err := f.Stat()
 	if err != nil {
-		return Header{}, false, err
+		f.Close()
+		return nil, Header{}, false, err
 	}
 	if !fi.Mode().IsRegular() || !Candidate(fi.Size()) {
-		return Header{}, false, nil
+		f.Close()
+		return nil, Header{}, false, nil
 	}
 	h := make([]byte, HeaderSize)
 	if _, err := io.ReadFull(f, h); err != nil {
-		return Header{}, false, nil
+		f.Close()
+		return nil, Header{}, false, nil
 	}
 	hd, ok := Parse(h, fi.Size())
-	return hd, ok, nil
+	if !ok {
+		f.Close()
+		return nil, Header{}, false, nil
+	}
+	return f, hd, true, nil
 }
+
+// unchanged reports whether path is still the regular file held, and its
+// siblings regular files or absent. SQLite opens them by name, following
+// a symlink, so the app could otherwise point the copy at another file
+// the helper can read.
+func unchanged(path string, held *os.File) bool {
+	hst, err := held.Stat()
+	if err != nil {
+		return false
+	}
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || !os.SameFile(st, hst) {
+		return false
+	}
+	for _, s := range Siblings(path) {
+		st, err := os.Lstat(s)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !st.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrChanged is a database whose file, or a sibling, was replaced by
+// something else while it was copied.
+var ErrChanged = errors.New("sqlitecopy: the database was replaced while it was copied")
 
 // Siblings are the files SQLite keeps next to a database. A consistent
 // copy replaces all of them: stored next to it, a WAL or hot journal from
@@ -125,12 +177,16 @@ func Copy(ctx context.Context, src, dst string, wait time.Duration) (Info, error
 	if _, err := os.Lstat(dst); err == nil {
 		return info, fmt.Errorf("sqlitecopy: %s exists", dst)
 	}
-	hd, ok, err := Detect(src)
+	held, hd, ok, err := detect(src)
 	if err != nil {
 		return info, err
 	}
 	if !ok {
 		return info, fmt.Errorf("sqlitecopy: %s is not a SQLite database", src)
+	}
+	defer held.Close()
+	if !unchanged(src, held) {
+		return info, ErrChanged
 	}
 	info.WAL = hd.WAL
 	info.BlocksWriters = !hd.WAL
@@ -180,6 +236,9 @@ func Copy(ctx context.Context, src, dst string, wait time.Duration) (Info, error
 		case <-time.After(delay):
 		}
 		delay = min(delay*2, time.Second)
+	}
+	if err == nil && !unchanged(src, held) {
+		err = ErrChanged
 	}
 	if err != nil {
 		os.Remove(dst)

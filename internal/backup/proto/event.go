@@ -116,8 +116,29 @@ func (e *Emitter) Snapshot(s Snapshot) error {
 	return e.emit(&Event{Type: EventSnapshot, Snapshot: &s})
 }
 
-// Result closes a successful run.
+// Result closes a successful run, with secrets masked out of the errors
+// it lists.
 func (e *Emitter) Result(r Result) error {
+	e.mu.Lock()
+	if m := e.mask; m != nil {
+		if r.Verify != nil {
+			v := *r.Verify
+			v.Errors = make([]string, len(r.Verify.Errors))
+			for i, s := range r.Verify.Errors {
+				v.Errors[i] = m.Replace(s)
+			}
+			r.Verify = &v
+		}
+		if r.Servers != nil {
+			servers := make([]ServerDir, len(r.Servers))
+			for i, d := range r.Servers {
+				d.Error = m.Replace(d.Error)
+				servers[i] = d
+			}
+			r.Servers = servers
+		}
+	}
+	e.mu.Unlock()
 	return e.emit(&Event{Type: EventResult, Result: &r})
 }
 

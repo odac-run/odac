@@ -186,6 +186,10 @@ type Client struct {
 	// logsRoot feeds the builder's self-created loggers (<base>/logs).
 	logsRoot string
 
+	// netMu makes ensureNetwork's look and create one step, so two
+	// starts never both create a network of one name.
+	netMu sync.Mutex
+
 	mu           sync.Mutex
 	activeBuilds map[string]bool
 	buildLoggers map[string]*applog.Logger
@@ -797,6 +801,8 @@ func (c *Client) RunApp(name string, options RunOptions, buildLog BuildLog, isCa
 
 	if err := c.api.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
 		c.log.Error("Failed to start app container %s: %s", name, err.Error())
+		// A green's name is never used again, so what it left stays.
+		c.api.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
 		return false, err
 	}
 	if buildLog != nil {

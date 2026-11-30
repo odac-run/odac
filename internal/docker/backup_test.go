@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
@@ -381,5 +383,103 @@ func TestBackupContainersDropComposeLabels(t *testing.T) {
 	}
 	if _, ok := labels["org.opencontainers.image.title"]; ok {
 		t.Fatalf("labels other than Compose's were touched: %v", labels)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("restore helper went away") }
+
+// TestLoadFailureNamesTheTool: a tool that exits on bad credentials stops
+// reading, and the broken pipe the copy then hits used to stand in for
+// its own error. The stream's failure still wins when it came first.
+func TestLoadFailureNamesTheTool(t *testing.T) {
+	for name, c := range map[string]struct {
+		input io.Reader
+		want  string
+	}{
+		"tool exits":  {strings.NewReader(strings.Repeat("x", 1<<20)), "dump exit 3"},
+		"stream dies": {failingReader{}, "the stream failed"},
+	} {
+		f := newFakeAPI()
+		cl := New(f, Options{})
+		d, err := cl.StartDump(context.Background(), DumpSpec{Image: "postgres:17", App: "db", Cmd: []string{"psql"}, Input: c.input, Limits: helperLimits()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		f.waitCodes[f.created[0].ID] = 3
+		f.mu.Unlock()
+		// A real container exits only once feed has killed it or the tool
+		// gave up; the fake's wait answers at once.
+		<-d.fed
+		_, err = io.ReadAll(d)
+		d.Close()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+}
+
+// TestFollowHelperCloseEndsTheLogStream: the copy waits on the log
+// stream, which a quiet helper never writes to.
+func TestFollowHelperCloseEndsTheLogStream(t *testing.T) {
+	f := newFakeAPI()
+	c := New(f, Options{})
+	rc, err := c.FollowHelper(context.Background(), "abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl, ok := rc.(followed)
+	if !ok {
+		t.Fatalf("FollowHelper returned %T", rc)
+	}
+	closed := &closeCounter{}
+	fl.logs = closed
+	fl.Close()
+	if closed.n != 1 {
+		t.Fatal("closing the reader left the log stream open")
+	}
+}
+
+type closeCounter struct{ n int }
+
+func (c *closeCounter) Close() error { c.n++; return nil }
+
+// TestEnsureNetworkCreatesOnceUnderConcurrentStarts: two helpers starting
+// together both saw no network and both created one.
+func TestEnsureNetworkCreatesOnceUnderConcurrentStarts(t *testing.T) {
+	f := newFakeAPI()
+	c := New(f, Options{})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.ensureNetwork(context.Background(), BackupNetwork)
+		}()
+	}
+	wg.Wait()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := slices.Index(f.networks, BackupNetwork); n < 0 || slices.Contains(f.networks[n+1:], BackupNetwork) {
+		t.Fatalf("networks %v", f.networks)
+	}
+}
+
+// TestStderrKeepsMatchingLinesPastTheTail: an error early in a long load
+// scrolled out of the tail and the load read as clean.
+func TestStderrKeepsMatchingLinesPastTheTail(t *testing.T) {
+	tb := NewStderrTail(64)
+	tb.setKeep(func(l string) bool { return strings.Contains(l, "ERROR:") })
+	tb.Write([]byte("psql: ERROR:  boom\n"))
+	for range 20 {
+		tb.Write([]byte("WARNING: noise noise noise\n"))
+	}
+	tb.Write([]byte("ERROR:  late"))
+	tb.Write([]byte(" one\n"))
+	out := tb.String()
+	if strings.Count(out, "ERROR:  boom") != 1 || strings.Count(out, "ERROR:  late one") != 1 {
+		t.Fatalf("stderr %q", out)
 	}
 }

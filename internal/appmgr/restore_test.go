@@ -66,14 +66,21 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 	conf := filepath.Join(apps, "web", "configs", "nginx.conf")
 	os.MkdirAll(filepath.Dir(conf), 0o755)
 	os.WriteFile(conf, []byte("server {}"), 0o644)
+	foreign := filepath.Join(apps, "other", "configs", "secret.conf")
+	os.MkdirAll(filepath.Dir(foreign), 0o755)
+	os.WriteFile(foreign, []byte("secret"), 0o600)
+	linked := filepath.Join(apps, "web", "configs", "linked.conf")
+	os.Symlink(foreign, linked)
 	def := map[string]any{
 		"id": float64(7), "name": "web", "type": "container", "image": "nginx", "active": true, "status": "running",
-		"api": true, "networkMode": "host", "devices": []any{map[string]any{"host": "/dev/ttyUSB0"}},
+		"api": true, "privileged": "full", "networkMode": "host", "devices": []any{map[string]any{"host": "/dev/ttyUSB0"}},
 		"ports": []any{map[string]any{"container": float64(80), "host": float64(8080), "public": true}, map[string]any{"container": float64(9000), "host": "proxy"}},
 		"volumes": []any{
 			map[string]any{"host": "/srv/elsewhere/web/data", "container": "/data"},
 			map[string]any{"host": "/mnt/media", "container": "/media"},
 			map[string]any{"host": conf, "container": "/etc/nginx/nginx.conf"},
+			map[string]any{"host": foreign, "container": "/etc/other.conf"},
+			map[string]any{"host": linked, "container": "/etc/linked.conf"},
 		},
 		"env": map[string]any{
 			"manual": map[string]any{"DB_HOST": "db", "URL": "postgres://u:p@db:5432/app", "PATH_TO": "/srv/db/x", "CACHE": "redis://cache"},
@@ -86,12 +93,12 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Dropped) != 4 {
+	if len(r.Dropped) != 7 {
 		t.Fatalf("dropped %v", r.Dropped)
 	}
 	var app map[string]any
 	fx.cfg.View(func() { app = copyMap(fx.m.getLocked("web-restored")) })
-	if app == nil || app["active"] != false || app["api"] != nil || app["networkMode"] != nil || app["devices"] != nil || app["status"] != nil || app["id"] == float64(7) || app[imageChangeKey] != nil {
+	if app == nil || app["active"] != false || app["api"] != nil || app["networkMode"] != nil || app["devices"] != nil || app["privileged"] != nil || app["status"] != nil || app["id"] == float64(7) || app[imageChangeKey] != nil {
 		t.Fatalf("record %v", app)
 	}
 	for _, p := range app["ports"].([]any) {
@@ -100,6 +107,9 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 		}
 	}
 	vols := app["volumes"].([]any)
+	if len(vols) != 3 {
+		t.Fatalf("another app's config file or a symlinked one was copied: %v", vols)
+	}
 	want := []string{filepath.Join(apps, "web-restored", "data"), filepath.Join(apps, "web-restored", "volumes", "media"), filepath.Join(apps, "web-restored", "configs", "nginx.conf")}
 	for i, v := range vols {
 		if got := v.(map[string]any)["host"]; got != want[i] {
@@ -155,6 +165,10 @@ func TestRenameHosts(t *testing.T) {
 		"the db is down":               "the db-2 is down",
 		"HOSTS=db;cache":               "HOSTS=db-2;cache-2",
 		"postgres://u:p@db-old:5432/x": "postgres://u:p@db-old:5432/x",
+		// A user named like the app is userinfo, not a host.
+		"postgres://db:pw@db:5432/db": "postgres://db:pw@db-2:5432/db",
+		"db:pw@db:5432":               "db:pw@db-2:5432",
+		"mongodb://db@db,cache/x":     "mongodb://db@db-2,cache-2/x",
 	} {
 		if got := RenameHosts(in, r); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)

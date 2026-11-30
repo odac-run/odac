@@ -40,7 +40,7 @@
 ### Module Structure
 
 - Services expose `Init`/`Start`/`Stop`-style lifecycles managed by the server
-- Packages depend on interfaces, not concrete siblings — fakes in tests
+- Packages depend on interfaces, not concrete siblings, with fakes in tests
 
 ### Documentation System
 

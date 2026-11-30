@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"odac/internal/docker"
 )
 
 var clickhouseRoots = []string{"/var/lib/clickhouse", "/bitnami/clickhouse"}
@@ -136,7 +138,7 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 
 	freezeName := "odac_" + chNameChars.Replace(run)
 	var defaultPath string
-	var shadows []string
+	var shadows [][2]string
 	var dirs []Dir
 	covered := append([]string{}, clickhouseRoots...)
 	for _, d := range disks {
@@ -157,18 +159,19 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 		if d.Name != "default" {
 			name += "-" + shortHash(d.Name)
 		}
-		dirs = append(dirs, Dir{Name: name, Path: shadow, Container: path.Join(d.Path, "shadow"), Consistency: Consistent, Prepared: true})
-		shadows = append(shadows, shadow)
+		dirs = append(dirs, Dir{Name: name, Path: shadow, Root: vol.Host, Container: path.Join(d.Path, "shadow"), Consistency: Consistent, Prepared: true})
+		shadows = append(shadows, [2]string{vol.Host, shadow})
 	}
 	if defaultPath == "" {
 		plan.warn(WarnProbe, "ClickHouse reported no default disk")
 		return nil, nil
 	}
-	if access, _, ok := hostPath(vols, path.Join(defaultPath, "access")); ok {
-		dirs = append(dirs, Dir{Name: "clickhouse-access", Path: access, Container: path.Join(defaultPath, "access"), Consistency: Live})
+	if access, vol, ok := hostPath(vols, path.Join(defaultPath, "access")); ok {
+		dirs = append(dirs, Dir{Name: "clickhouse-access", Path: access, Root: vol.Host, Container: path.Join(defaultPath, "access"), Consistency: Live})
 	}
 
-	var script, freeze, unfreeze strings.Builder
+	var script strings.Builder
+	var freeze, unfreeze []string
 	for _, db := range dbs {
 		// The default database exists on every server.
 		if db != "default" {
@@ -177,8 +180,8 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 	}
 	for _, t := range tables {
 		if t.mergeTree() {
-			fmt.Fprintf(&freeze, "ALTER TABLE %s FREEZE WITH NAME %s;\n", t.ref(), chString(freezeName))
-			fmt.Fprintf(&unfreeze, "ALTER TABLE %s UNFREEZE WITH NAME %s;\n", t.ref(), chString(freezeName))
+			freeze = append(freeze, fmt.Sprintf("ALTER TABLE %s FREEZE WITH NAME %s;\n", t.ref(), chString(freezeName)))
+			unfreeze = append(unfreeze, fmt.Sprintf("ALTER TABLE %s UNFREEZE WITH NAME %s;\n", t.ref(), chString(freezeName)))
 		}
 		// A materialized view creates its own inner table.
 		if strings.HasPrefix(t.name, ".inner") {
@@ -200,18 +203,30 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 		script.WriteString("SELECT '' FORMAT TSVRaw;\n")
 	}
 
-	if freeze.Len() > 0 {
-		f := client("--query=" + freeze.String())
-		u := client("--ignore-error", "--query="+unfreeze.String())
+	if len(freeze) > 0 {
+		freezes, unfreezes := chBatches(freeze), chBatches(unfreeze)
 		plan.AddPrepare(func(ctx context.Context) error {
-			if _, err := p.cfg.Prober.Run(ctx, f.spec(app)); err != nil {
-				return fmt.Errorf("consistency: freeze ClickHouse tables: %s", mask(err.Error(), []string{pw}))
+			for _, q := range freezes {
+				if _, err := p.cfg.Prober.Run(ctx, client("--query="+q).spec(app)); err != nil {
+					return fmt.Errorf("consistency: freeze ClickHouse tables: %s", mask(err.Error(), []string{pw}))
+				}
 			}
 			return nil
 		}, func(ctx context.Context) error {
-			_, err := p.cfg.Prober.Run(ctx, u.spec(app))
+			var err error
+			for _, q := range unfreezes {
+				if _, uerr := p.cfg.Prober.Run(ctx, client("--ignore-error", "--query="+q).spec(app)); uerr != nil && err == nil {
+					err = uerr
+				}
+			}
 			for _, s := range shadows {
-				if rerr := p.cfg.RemoveAll(s); rerr != nil && err == nil {
+				// The container writes the volume: a symlink on the way
+				// would point the removal at the host.
+				rerr := linkFree(s[0], s[1])
+				if rerr == nil {
+					rerr = p.cfg.RemoveAll(s[1])
+				}
+				if rerr != nil && err == nil {
 					err = rerr
 				}
 			}
@@ -232,7 +247,39 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 	}
 	plan.Dirs = append(plan.Dirs, dirs...)
 
-	s := client("--show_table_uuid_in_table_create_query_if_not_nil=1", "--query="+script.String())
-	plan.Dump = &Dump{Name: "clickhouse", File: "clickhouse.sql", Consistency: Consistent, Spec: s.spec(app)}
+	var spec docker.DumpSpec
+	if script.Len() <= chArgMax {
+		spec = client("--show_table_uuid_in_table_create_query_if_not_nil=1", "--query="+script.String()).spec(app)
+	} else {
+		// Too long for one argument: the client reads the queries from
+		// stdin, after the line of its config file.
+		spec = client("--show_table_uuid_in_table_create_query_if_not_nil=1").loadSpec(app)
+		spec.StderrTail = 0
+		spec.Stdin = append(append([]byte(nil), spec.Stdin...), script.String()...)
+	}
+	plan.Dump = &Dump{Name: "clickhouse", File: "clickhouse.sql", Consistency: Consistent, Spec: spec}
 	return covered, nil
+}
+
+// chArgMax keeps one --query argument well inside Linux's limit on a
+// single argument (MAX_ARG_STRLEN, 128 KiB), which a server with a few
+// thousand tables or parts passes: the start fails with E2BIG.
+const chArgMax = 64 << 10
+
+// chBatches joins statements into queries of at most chArgMax bytes each
+// (a single longer statement stays alone).
+func chBatches(stmts []string) []string {
+	var out []string
+	var b strings.Builder
+	for _, st := range stmts {
+		if b.Len() > 0 && b.Len()+len(st) > chArgMax {
+			out = append(out, b.String())
+			b.Reset()
+		}
+		b.WriteString(st)
+	}
+	if b.Len() > 0 {
+		out = append(out, b.String())
+	}
+	return out
 }

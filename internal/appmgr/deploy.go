@@ -248,13 +248,15 @@ func (m *Manager) cleanupGreenArtifacts(greenName string) {
 	if greenName == "" || !greenSuffix.MatchString(greenName) {
 		return
 	}
+	// A stream dropped from the map without end keeps its goroutine and
+	// its log file open, writing into the directory removed below.
+	m.endLogStream(greenName)
 	logDir := filepath.Join(m.logsRoot, greenName)
 	if err := os.RemoveAll(logDir); err != nil {
 		m.dlog.Log("Failed to remove stale green log dir for %s: %s", greenName, err.Error())
 	}
 	m.mu.Lock()
 	delete(m.loggers, greenName)
-	delete(m.logStreams, greenName)
 	m.mu.Unlock()
 	m.deps.Docker.UnregisterBuildLogger(greenName)
 }

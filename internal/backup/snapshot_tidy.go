@@ -273,9 +273,12 @@ func (m *Manager) tidySnapshots(ctx context.Context, maint *proto.Result, extra 
 		m.clearWarning(ReasonFloor)
 	}
 	if snapshotExcess(space, pct, extra) > 0 || maint != nil && space.Garbage > 0 {
-		n, notes, err := m.squeezeSnapshots(ctx, now, kept, runs, pct, extra)
-		out.deleted += n
+		squeezed, notes, err := m.squeezeSnapshots(ctx, now, kept, runs, pct, extra)
+		out.deleted += len(squeezed)
 		out.notes = notes
+		for id := range squeezed {
+			doomed[id] = true
+		}
 		if err != nil {
 			out.err = err
 		}
@@ -288,8 +291,9 @@ func (m *Manager) tidySnapshots(ctx context.Context, maint *proto.Result, extra 
 // prefix of SqueezeSnapshots' order that brings it within its budget, with
 // extra more bytes to come. The measurement's garbage replaces the
 // estimate, and what the deletion turns into garbage is added to it, so
-// the next decision does not delete again for space on its way back.
-func (m *Manager) squeezeSnapshots(ctx context.Context, now time.Time, kept []thin.Snapshot, runs map[string]*runInfo, pct int, extra int64) (int, []string, error) {
+// the next decision does not delete again for space on its way back. It
+// returns the runs it deleted.
+func (m *Manager) squeezeSnapshots(ctx context.Context, now time.Time, kept []thin.Snapshot, runs map[string]*runInfo, pct int, extra int64) (map[string]bool, []string, error) {
 	order := thin.SqueezeSnapshots(now, kept)
 	groups := make([][]string, len(order))
 	for i, id := range order {
@@ -297,33 +301,40 @@ func (m *Manager) squeezeSnapshots(ctx context.Context, now time.Time, kept []th
 	}
 	res, err := m.usage(ctx, SnapshotTarget, &proto.Usage{Order: groups})
 	if err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
 	sp := res.Space
 	if sp == nil || !sp.Detailed || len(sp.Freed) != len(order) {
-		return 0, nil, errors.New("backup: odac-backup did not measure the snapshot repository")
+		return nil, nil, errors.New("backup: odac-backup did not measure the snapshot repository")
 	}
 	garbage := sp.Garbage
 	space := m.snapSpace()
 	space.Garbage = min(garbage, space.Used)
 	excess := snapshotExcess(space, pct, extra)
 	var notes []string
-	n := 0
+	var doomed map[string]bool
 	if excess > 0 && len(order) > 0 {
-		n = slices.IndexFunc(sp.Freed, func(f proto.Freed) bool { return f.Repo >= excess }) + 1
+		n := slices.IndexFunc(sp.Freed, func(f proto.Freed) bool { return f.Repo >= excess }) + 1
 		if n == 0 {
 			n = len(order)
 		}
-		doomed := map[string]bool{}
+		doomed = map[string]bool{}
 		for _, id := range order[:n] {
 			doomed[id] = true
 		}
+		// deleteRuns leaves out a run a restore reads; it is not freed.
 		if err := m.deleteRuns(ctx, SnapshotTarget, runs, doomed); err != nil {
-			return 0, notes, err
+			return nil, notes, err
 		}
-		garbage += sp.Freed[n-1].Repo
-		notes = append(notes, tr("deleted %s snapshots to keep them within their share of the disk", strconv.Itoa(n)))
-		if n == len(order) {
+		// Only the prefix deleted whole is known to be freed.
+		if k := slices.IndexFunc(order[:n], func(id string) bool { return !doomed[id] }); k != 0 {
+			if k < 0 {
+				k = n
+			}
+			garbage += sp.Freed[k-1].Repo
+		}
+		notes = append(notes, tr("deleted %s snapshots to keep them within their share of the disk", strconv.Itoa(len(doomed))))
+		if n == len(order) && len(doomed) == n {
 			m.warn(ReasonNoSpace, tr("Every snapshot was deleted to keep the disk's free space; new ones are taken again once there is room."))
 		}
 	}
@@ -331,7 +342,7 @@ func (m *Manager) squeezeSnapshots(ctx context.Context, now time.Time, kept []th
 		t := d.target(SnapshotTarget)
 		t.Garbage, t.Used = garbage, res.Bytes
 	})
-	return n, notes, nil
+	return doomed, notes, nil
 }
 
 // writeIndex keeps the repository's restore points, without the doomed
@@ -478,12 +489,18 @@ func (m *Manager) scheduleSnapshots(ctx context.Context, now time.Time, next *ti
 	}
 	var every int64
 	m.state.view(func(d *stateData) { every = d.Snap.Periodic[pick].Every })
-	minutes := int(max(time.Duration(every), m.t.snap.periodicMin) / time.Minute)
+	minutes := periodicMinutes(every, m.t.snap.periodicMin)
 	group := snapshotGroup(pick, all)
 	m.queueSnapshotWork(ctx, func(ctx context.Context) {
-		rec := m.takeSnapshot(ctx, snapRequest{series: pick, event: EventPeriodic, apps: group, reuse: true, every: max(minutes, 1)})
+		rec := m.takeSnapshot(ctx, snapRequest{series: pick, event: EventPeriodic, apps: group, reuse: true, every: minutes})
 		m.afterPeriodic(pick, rec)
 	})
+}
+
+// periodicMinutes is a periodic snapshot's interval in minutes, from the
+// milliseconds the state keeps, for the run's limit and its dump reuse.
+func periodicMinutes(everyMs int64, least time.Duration) int {
+	return max(int(max(time.Duration(everyMs)*time.Millisecond, least)/time.Minute), 1)
 }
 
 // queueSnapshotWork runs fn in a tracked worker; the scheduler starts no

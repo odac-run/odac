@@ -199,3 +199,16 @@ func TestSecretsAreListed(t *testing.T) {
 		t.Error("Secrets misses the WebDAV password")
 	}
 }
+
+func TestResultMasksTheErrorsItLists(t *testing.T) {
+	var buf bytes.Buffer
+	em := NewEmitter(&buf)
+	em.Mask("hunter22")
+	errs := []string{"read blob: auth hunter22 refused"}
+	if err := em.Result(Result{Verify: &VerifyResult{Errors: errs}, Servers: []ServerDir{{ID: "a", Error: "hunter22"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "hunter22") || errs[0] != "read blob: auth hunter22 refused" {
+		t.Fatalf("result %s, caller's slice %q", buf.String(), errs)
+	}
+}

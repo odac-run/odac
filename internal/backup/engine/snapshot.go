@@ -147,19 +147,21 @@ func tagsFor(s Source, kind string, m Meta, torn, stale int) map[string]string {
 
 // fromManifest converts a manifest, reporting false for anything ODAC did
 // not write as a finished snapshot: checkpoints and snapshots someone
-// made with the kopia CLI are invisible to listing and thinning.
+// made with the kopia CLI are invisible to listing and thinning. A source
+// whose names ODAC would not have written is invisible too: the server
+// builds paths from them, and the repository may be another server's.
 func fromManifest(m *snapshot.Manifest) (Snapshot, bool) {
 	if m.IncompleteReason != "" || m.Tags[tagJob] == "" || m.Source.UserName != userName {
 		return Snapshot{}, false
 	}
+	src := Source{Job: m.Tags[tagJob], App: m.Tags[tagApp], Name: m.Tags[tagName]}
+	if src.validate() != nil {
+		return Snapshot{}, false
+	}
 	s := Snapshot{
-		ID:   string(m.ID),
-		Host: m.Source.Host,
-		Source: Source{
-			Job:  m.Tags[tagJob],
-			App:  m.Tags[tagApp],
-			Name: m.Tags[tagName],
-		},
+		ID:          string(m.ID),
+		Host:        m.Source.Host,
+		Source:      src,
 		Kind:        m.Tags[tagKind],
 		Run:         m.Tags[tagRun],
 		Trigger:     m.Tags[tagTrigger],

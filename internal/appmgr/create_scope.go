@@ -43,6 +43,13 @@ func appBindRefusal(caller api.Caller, appDir string, volumes []map[string]any, 
 	}
 
 	if list, _ := configs.([]any); len(list) > 0 {
+		// The config files are bound one by one from configs: a volume
+		// there could replace one with a symlink.
+		for _, src := range sources {
+			if src == "configs" {
+				return __("Volume %s is where the app's config files are kept. An app may only create separate named volumes.", src)
+			}
+		}
 		sources = append(sources, "configs")
 	}
 

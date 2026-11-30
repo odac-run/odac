@@ -236,7 +236,9 @@ func (r *runtimeStream) end() {
 	if r.stopStream != nil {
 		r.stopStream()
 	}
-	r.ctrl.End()
+	if r.ctrl != nil {
+		r.ctrl.End()
+	}
 }
 
 // New builds the Manager. logsRoot is <baseDir>/logs (applog's root).
@@ -413,7 +415,9 @@ func (m *Manager) Check() {
 
 	for _, p := range pulses {
 		m.mu.Lock()
-		busy := m.processing[p.id]
+		// status is not persisted, so a create's app reads as one to start
+		// until its own run takes the lock: the create owns it till then.
+		busy := m.processing[p.id] || m.creating[p.name]
 		hasStream := m.logStreams[p.name] != nil
 		tried := m.runtimeTried[p.id]
 		m.mu.Unlock()

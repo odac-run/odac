@@ -1,8 +1,9 @@
 package domains
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -695,10 +696,11 @@ func (s *SSL) handleSSLError(domain string, err error) {
 	}
 }
 
-// selfSigned generates an RSA-2048 self-signed certificate (the `selfsigned`
-// npm defaults Node passed: 2048-bit key, SHA-256, given CN and lifetime).
+// selfSigned generates the ECDSA P-256 bootstrap certificate. It is a leaf,
+// never a CA: an operator who trusts it to get past the warning must not be
+// trusting a key that can sign for any name.
 func selfSigned(commonName string, lifetime time.Duration) (keyPEM, certPEM string, err error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return "", "", err
 	}
@@ -711,9 +713,8 @@ func selfSigned(commonName string, lifetime time.Duration) (keyPEM, certPEM stri
 		Subject:               pkix.Name{CommonName: commonName},
 		NotBefore:             time.Now(),
 		NotAfter:              time.Now().Add(lifetime),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		IsCA:                  true, // selfsigned marks its certs CA:TRUE the same way
 		BasicConstraintsValid: true,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)

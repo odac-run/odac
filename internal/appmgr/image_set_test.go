@@ -650,3 +650,71 @@ func TestSetImageGHCRAndQuay(t *testing.T) {
 		t.Fatalf("quay implicit-to-explicit unchanged = %+v", noop)
 	}
 }
+
+// TestSwitchesRefuseAnUnrecoveredMarker: a marker no operation holds is a
+// switch a restart cut short; a new switch or deploy taken before the pulse
+// recovered it overwrote its hold tag or had its container removed by it.
+func TestSwitchesRefuseAnUnrecoveredMarker(t *testing.T) {
+	fx := newImageFixture(t)
+	fx.m.cfg.Mutate(func() {
+		for _, id := range []float64{1, 2} {
+			fx.m.getLocked(id)[imageChangeKey] = map[string]any{"image": "x", "previous": "y"}
+		}
+		fx.m.saveAppsLocked()
+	})
+	if res := fx.m.SetImage(ImageSetPayload{Container: "db", Image: "postgres:17.6"}); res.Success || res.Reason != ImageBusy {
+		t.Fatalf("SetImage = %+v", res)
+	}
+	if len(fx.dock.pulls) != 0 {
+		t.Fatalf("pulled for a pending switch: %v", fx.dock.pulls)
+	}
+	if res := fx.m.Rollback(RollbackPayload{Container: "web", BuildID: "20260101-000000-abcd"}); res.Success || res.Reason != ImageBusy {
+		t.Fatalf("Rollback = %+v", res)
+	}
+	if res := fx.m.Redeploy(RedeployPayload{Container: "web"}); res.Status || fx.dock.runCallCount() != 0 {
+		t.Fatalf("Redeploy = %+v", res)
+	}
+}
+
+// TestSetImageHoldsThePreviousImageBeforeARePull: the re-pull moves the
+// record's own tag, so the switch is on disk before it, and a failure after
+// it gives the tag back and removes the marker.
+func TestSetImageHoldsThePreviousImageBeforeARePull(t *testing.T) {
+	fx := newImageFixture(t)
+	fx.dock.pullErr = map[string]error{"postgres:17.5": errors.New("manifest unknown")}
+	res := fx.m.SetImage(ImageSetPayload{Container: "db", Image: "postgres:17.5", Pull: true})
+	fx.waitIdle(t)
+	if res.Success || res.Reason != ImagePullFailed {
+		t.Fatalf("res = %+v", res)
+	}
+	if len(fx.dock.tags) == 0 || fx.dock.tags[0] != [2]string{idOld, holdTag(1)} {
+		t.Fatalf("previous image not held before the pull: %v", fx.dock.tags)
+	}
+	if fx.dbRecord(t)[imageChangeKey] != nil || fx.dock.images["postgres:17.5"] != idOld {
+		t.Fatalf("switch not settled: %v tag=%s", fx.dbRecord(t)[imageChangeKey], fx.dock.images["postgres:17.5"])
+	}
+}
+
+// TestSetImageWithoutAContainerReturnsToTheRecordedImage: with no container
+// to read, what a failure returns to is the image the record's tag named
+// before the re-pull moved it.
+func TestSetImageWithoutAContainerReturnsToTheRecordedImage(t *testing.T) {
+	fx := newImageFixture(t)
+	fx.dock.running["db"] = false
+	delete(fx.dock.containerImage, "db")
+	fx.dock.pullResult["postgres:17.5"] = idNew
+	fx.dock.stateHook = func(_ string, st docker.ContainerState) docker.ContainerState {
+		if st.ImageID == idNew {
+			st.Running = false
+		}
+		return st
+	}
+	res := fx.m.SetImage(ImageSetPayload{Container: "db", Image: "postgres:17.5", Pull: true})
+	fx.waitIdle(t)
+	if res.Success || !res.RolledBack {
+		t.Fatalf("res = %+v", res)
+	}
+	if fx.dock.images["postgres:17.5"] != idOld {
+		t.Fatalf("tag left on the new image: %s", fx.dock.images["postgres:17.5"])
+	}
+}

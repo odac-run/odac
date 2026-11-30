@@ -22,6 +22,7 @@ import (
 // fakeControl plays the app manager for restores.
 type fakeControl struct {
 	h       *harness
+	appsDir string
 	mu      sync.Mutex
 	active  map[string]bool
 	busy    map[string]bool
@@ -31,6 +32,8 @@ type fakeControl struct {
 	deleted []string
 	// onStart sees each held app start, as its database would.
 	onStart func(name string)
+	// onHold runs once an app is held.
+	onHold func(name string)
 }
 
 func newControl(h *harness) *fakeControl {
@@ -65,6 +68,9 @@ func (c *fakeControl) HoldApp(name string) (AppHold, error) {
 	was := c.active[name]
 	c.active[name] = false
 	c.events = append(c.events, "hold "+name)
+	if c.onHold != nil {
+		defer c.onHold(name)
+	}
 	return &fakeHold{c: c, name: name, was: was}, nil
 }
 
@@ -93,7 +99,12 @@ func (c *fakeControl) UniqueAppName(base string) string {
 	}
 }
 
-func (c *fakeControl) AppsDir() string { return filepath.Join(c.h.base, "apps") }
+func (c *fakeControl) AppsDir() string {
+	if c.appsDir != "" {
+		return c.appsDir
+	}
+	return filepath.Join(c.h.base, "apps")
+}
 
 func (c *fakeControl) CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) ([]string, error) {
 	old, _ := def["name"].(string)
@@ -865,5 +876,211 @@ func TestRestoreInPlaceRefusesAnotherImageMajor(t *testing.T) {
 	}
 	if res := s.wait(); res.Status != StatusOK {
 		t.Fatalf("restore: %+v", res)
+	}
+}
+
+// A rollback that stops after putting a volume back must not leave the
+// journal saying volIn, or the next one deletes the originals.
+func TestRollbackRecordsEachPhaseItLeaves(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	vol := filepath.Join(root, "data")
+	v := &volumeJob{Path: vol, Root: root, Mode: modeReplace, Phase: volIn, Keep: ".odac-keep"}
+	if err := os.MkdirAll(v.keep(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(v.keep(), "original"), []byte("keep me"), 0o600)
+	os.WriteFile(filepath.Join(vol, "restored"), []byte("x"), 0o600)
+	var saved []string
+	save := func() error {
+		saved = append(saved, v.Phase)
+		return nil
+	}
+	if err := v.rollback(save); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 2 || saved[0] != volOut || saved[1] != "" {
+		t.Fatalf("phases saved %q", saved)
+	}
+	// Run again from what the journal holds now.
+	again := &volumeJob{Path: vol, Root: root, Mode: modeReplace, Phase: saved[len(saved)-1], Keep: ".odac-keep"}
+	if err := again.rollback(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(vol, "original")); err != nil || string(b) != "keep me" {
+		t.Fatalf("the original is gone after a second rollback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vol, "restored")); !os.IsNotExist(err) {
+		t.Fatal("the restored entry stayed")
+	}
+}
+
+// With the apps directory reached through a symlink, only that part is
+// resolved: an app's directory turned into a symlink to another app's is
+// refused, never followed into the other app's data.
+func TestRestoreInPlaceRefusesAnAppDirectoryThatIsASymlink(t *testing.T) {
+	s := newRestoreSetup(t)
+	link := filepath.Join(s.base, "via")
+	if err := os.Symlink(s.base, link); err != nil {
+		t.Fatal(err)
+	}
+	s.ctl.appsDir = filepath.Join(link, "apps")
+	apps := filepath.Join(s.base, "apps")
+	victim := filepath.Join(apps, "victim")
+	if err := os.Rename(filepath.Join(apps, "web"), victim); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, filepath.Join(apps, "web")); err != nil {
+		t.Fatal(err)
+	}
+	s.apps.mu.Lock()
+	app := s.apps.apps["web"]
+	app.Volumes = []consistency.Volume{{Host: filepath.Join(link, "apps", "web", "data"), Container: app.Volumes[0].Container}}
+	s.apps.apps["web"] = app
+	s.apps.mu.Unlock()
+	_, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: s.runID, Apps: []string{"web"}, Mode: RestoreInPlace, SkipSafety: true})
+	if err == nil {
+		if res := s.wait(); res.Status == StatusOK {
+			t.Fatalf("restored through a symlinked app directory: %+v", res)
+		}
+	}
+	if read(t, filepath.Join(victim, "data", "a.txt")) != "v2" {
+		t.Fatal("the restore wrote into the directory behind the symlink")
+	}
+}
+
+// stageByHand lays out a staged config restore the way StageServerRestore
+// leaves one, with files as given.
+func stageByHand(t *testing.T, base string, files map[string]string) string {
+	t.Helper()
+	stage := filepath.Join(serverRestoreRoot(base), "r1", "config")
+	if err := os.MkdirAll(stage, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(stage, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeJSON(pendingFile(base), &ServerRestore{ID: "r1", Dirs: []string{"config"}}); err != nil {
+		t.Fatal(err)
+	}
+	return stage
+}
+
+func TestApplyServerRestoreWritesNoFileThroughASymlink(t *testing.T) {
+	base := t.TempDir()
+	live := filepath.Join(base, "config")
+	os.MkdirAll(live, 0o700)
+	os.WriteFile(filepath.Join(live, "server.json"), []byte(`{"server":{"pid":2}}`), 0o600)
+	stage := stageByHand(t, base, map[string]string{
+		"app.json": `{"apps":[{"name":"web","active":true,"activeContainerId":"web-green-1_abcdef12"}]}`,
+	})
+	host := filepath.Join(t.TempDir(), "shadow")
+	os.WriteFile(host, []byte("host"), 0o600)
+	if err := os.Symlink(host, filepath.Join(stage, "server.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyServerRestore(base); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, host) != "host" {
+		t.Fatal("a file behind a restored symlink was overwritten")
+	}
+	if fi, err := os.Lstat(filepath.Join(live, "server.json")); err != nil || !fi.Mode().IsRegular() || read(t, filepath.Join(live, "server.json")) != `{"server":{"pid":2}}` {
+		t.Fatalf("server.json not kept: %v %v", fi, err)
+	}
+	if strings.Contains(read(t, filepath.Join(live, "app.json")), "activeContainerId") {
+		t.Fatal("the old server's green container stayed on the record")
+	}
+}
+
+func TestApplyServerRestoreRefusesASymlinkedAppModule(t *testing.T) {
+	base := t.TempDir()
+	os.MkdirAll(filepath.Join(base, "config"), 0o700)
+	stage := stageByHand(t, base, nil)
+	outside := filepath.Join(t.TempDir(), "app.json")
+	os.WriteFile(outside, []byte(`{"apps":[]}`), 0o600)
+	os.Symlink(outside, filepath.Join(stage, "app.json"))
+	if _, err := ApplyServerRestore(base); err == nil {
+		t.Fatal("a symlinked app module was applied")
+	}
+	if read(t, outside) != `{"apps":[]}` {
+		t.Fatal("the file behind the symlink was rewritten")
+	}
+}
+
+// TestApplyServerRestoreFinishesASwapThatDiedAfterTheRename: the next start
+// finds the staged copy gone and the restored one live, and only records it.
+func TestApplyServerRestoreFinishesASwapThatDiedAfterTheRename(t *testing.T) {
+	base := t.TempDir()
+	stage := stageByHand(t, base, map[string]string{"domain.json": `{"domains":{"a.com":{}}}`})
+	os.MkdirAll(filepath.Join(filepath.Dir(stage), "previous"), 0o700)
+	if err := os.Rename(stage, filepath.Join(base, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if sr, err := ApplyServerRestore(base); err != nil || sr == nil {
+		t.Fatalf("apply: %+v %v", sr, err)
+	}
+	if p, _ := PendingServerRestore(base); p != nil {
+		t.Fatal("the restore stayed pending")
+	}
+}
+
+// TestRestoreComparesTheImageAgainOnceHeld: a version switch could run
+// while the restore waited for its slot and its safety copy.
+func TestRestoreComparesTheImageAgainOnceHeld(t *testing.T) {
+	s := newRestoreSetup(t)
+	s.ctl.onHold = func(name string) {
+		if name == "db" {
+			s.ctl.defs["db"]["image"] = "postgres:17.1"
+		}
+	}
+	os.WriteFile(filepath.Join(s.pg, "PG_VERSION"), []byte("17-live"), 0o644)
+	if _, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: s.runID, Mode: RestoreInPlace}); err != nil {
+		t.Fatal(err)
+	}
+	res := s.wait()
+	if res.Status != StatusFailed || !strings.Contains(res.Error, "postgres:17.1") || !res.RolledBack {
+		t.Fatalf("restore after a major switch: %+v", res)
+	}
+	if read(t, filepath.Join(s.pg, "PG_VERSION")) != "17-live" {
+		t.Fatal("data was restored into the switched app")
+	}
+}
+
+// TestRecoveryLeavesAVolumeAloneWhileItsAppCannotBeHeld: the app could be
+// running on it; what was held is abandoned and the journal stays.
+func TestRecoveryLeavesAVolumeAloneWhileItsAppCannotBeHeld(t *testing.T) {
+	h := newHarness(t)
+	ctl := newControl(h)
+	h.app("web")
+	h.app("db")
+	h.m.t.holdRetry = 0
+	ctl.defs["web"] = map[string]any{"name": "web", "type": "container"}
+	ctl.busy["web"] = true
+	vol := filepath.Join(h.base, "apps", "web", "data")
+	tag := ".odac-restore-rx"
+	os.MkdirAll(filepath.Join(vol, tag+"-keep"), 0o700)
+	os.WriteFile(filepath.Join(vol, tag+"-keep", "a.txt"), []byte("live"), 0o644)
+	os.WriteFile(filepath.Join(vol, "a.txt"), []byte("restored"), 0o644)
+	j := &restoreJournal{ID: "rx", Mode: RestoreInPlace, Target: "t1", Run: "r", Phase: phaseSwap,
+		Apps:    []journalApp{{Name: "db", WasActive: true, Held: true}, {Name: "web", WasActive: true, Held: true}},
+		Volumes: []*volumeJob{{App: "web", Path: vol, Mode: modeReplace, Phase: volIn, Staging: tag, Keep: tag + "-keep"}}}
+	if err := writeJSON(journalFile(h.base), j); err != nil {
+		t.Fatal(err)
+	}
+	h.m.recoverRestore()
+	if read(t, filepath.Join(vol, "a.txt")) != "restored" {
+		t.Fatal("the volume of an app that could not be stopped was rolled back")
+	}
+	if !ctl.has("abandon db") {
+		t.Fatalf("the hold taken was not given up: %v", ctl.events)
+	}
+	if _, err := os.Stat(journalFile(h.base)); err != nil {
+		t.Fatal("the journal went")
+	}
+	if h.m.recovered() == nil {
+		t.Fatal("restores were left on")
 	}
 }

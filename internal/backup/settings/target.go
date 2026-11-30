@@ -712,7 +712,7 @@ func (s *Settings) initTarget(ctx context.Context, id string, t *Target, adopt b
 	}
 	a := access(t, s.cfg.ServerID, s.cfg.ServerID)
 	a.Repo.Owner = owner
-	res, err := s.cfg.Init.Init(ctx, a)
+	res, err := s.cfg.Init.Init(ctx, id, a)
 	if err != nil {
 		var pe *proto.Error
 		if errors.As(err, &pe) {

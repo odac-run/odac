@@ -125,15 +125,17 @@ func (p *Planner) planMySQL(ctx context.Context, app App, plan *Plan) ([]string,
 		"--single-transaction", "--quick", "--hex-blob", "--triggers",
 		"--default-character-set=utf8mb4", "--no-tablespaces",
 	}
-	if auth.root {
-		argv = append(argv, "--routines", "--events", "--all-databases")
-	} else {
-		argv = append(argv, "--databases", auth.db)
-	}
 	if !maria {
 		// Without it, MySQL takes a global read lock to read the GTID set
 		// on a server with GTIDs on.
 		argv = append(argv, "--set-gtid-purged=OFF")
+	}
+	if auth.root {
+		argv = append(argv, "--routines", "--events", "--all-databases")
+	} else {
+		// The name comes from the app's environment: after "--" it is a
+		// name even when it starts with a dash.
+		argv = append(argv, "--databases", "--", auth.db)
 	}
 	name := string(plan.Engine)
 	plan.Dump = &Dump{Name: name, File: name + ".sql", Consistency: consistency,

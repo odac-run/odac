@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -91,6 +92,7 @@ type fakeDocker struct {
 	removed    []string
 	logs       map[string]string
 	swept      bool
+	startErr   error
 }
 
 func (d *fakeDocker) SelfImage() (string, error) { return "sha256:self", nil }
@@ -98,6 +100,9 @@ func (d *fakeDocker) StartHelper(_ context.Context, spec docker.HelperSpec) (Pro
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.specs = append(d.specs, spec)
+	if d.startErr != nil {
+		return nil, d.startErr
+	}
 	return d.proc, nil
 }
 func (d *fakeDocker) StartDump(_ context.Context, spec docker.DumpSpec) (io.ReadCloser, error) {
@@ -183,6 +188,26 @@ func TestHelperSpecMapsPaths(t *testing.T) {
 	}
 	if backupRequest().Backup.Items[1].Dir != "/app/.odac/apps/web/data" {
 		t.Error("the caller's request was rewritten")
+	}
+}
+
+func TestHelperSpecMountsTheVolumeOfASourceBelowIt(t *testing.T) {
+	inv := Invocation{Request: backupRequest(), Target: &Target{Root: "/mnt/disk"}}
+	inv.Request.Backup.Items[1].Dir = "/app/.odac/apps/ch/data/shadow/odac_r1"
+	inv.Request.Backup.Items[1].Root = "/app/.odac/apps/ch/data"
+	req, spec, err := helperSpec(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Backup.Items[1].Dir != "/backup/src/1/shadow/odac_r1" {
+		t.Errorf("dir %q", req.Backup.Items[1].Dir)
+	}
+	if m := spec.Mounts[len(spec.Mounts)-1]; m.Source != "/app/.odac/apps/ch/data" || m.Target != "/backup/src/1" || !m.ReadOnly {
+		t.Errorf("mount %+v", m)
+	}
+	inv.Request.Backup.Items[1].Root = "/app/.odac/apps/other"
+	if _, _, err := helperSpec(inv); err == nil {
+		t.Error("a source outside its root was mounted")
 	}
 }
 
@@ -555,5 +580,71 @@ func TestRunReadsASource(t *testing.T) {
 	_, err = newRunner(t, d).Run(context.Background(), Invocation{Request: backupRequest(), Dump: &docker.DumpSpec{}, Source: func(context.Context) (io.ReadCloser, error) { return src, nil }})
 	if err == nil {
 		t.Fatal("a dump and a source together were accepted")
+	}
+}
+
+func TestRunMasksSecretsInItsErrors(t *testing.T) {
+	cause := errors.New("mount failed")
+	d := &fakeDocker{startErr: fmt.Errorf("data: username=u,password=sm6-pass: %w", cause)}
+	r := newRunner(t, d)
+	share := &docker.Share{Type: "cifs", Addr: "nas", Path: "b", Username: "u", Password: "sm6-pass"}
+	req := backupRequest()
+	req.Backup.Items = req.Backup.Items[1:]
+	_, err := r.Run(context.Background(), Invocation{Request: req, Target: &Target{Share: share}})
+	if err == nil || strings.Contains(err.Error(), "sm6-pass") || !errors.Is(err, cause) {
+		t.Fatalf("error %v", err)
+	}
+}
+
+// TestRunReleasedDuringItsStartIsHandedOver: the release cancels the
+// start, and that cancel is a handover, not a failed run.
+func TestRunReleasedDuringItsStartIsHandedOver(t *testing.T) {
+	d := &releasingDocker{fakeDocker: &fakeDocker{}}
+	r := newRunner(t, d.fakeDocker)
+	r.cfg.Docker = d
+	d.release = r.Release
+	req := backupRequest()
+	req.Backup.Items = req.Backup.Items[1:]
+	if _, err := r.Run(context.Background(), Invocation{Request: req}); !errors.Is(err, ErrReleased) {
+		t.Fatalf("Run = %v, want ErrReleased", err)
+	}
+}
+
+// releasingDocker releases the runner while a helper starts.
+type releasingDocker struct {
+	*fakeDocker
+	release func()
+}
+
+func (d *releasingDocker) StartHelper(ctx context.Context, spec docker.HelperSpec) (Process, error) {
+	d.release()
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestHelperSpecMountsTheTargetReadOnlyForReads: only a run that writes
+// gets the target writable, whether it is a host path or a share.
+func TestHelperSpecMountsTheTargetReadOnlyForReads(t *testing.T) {
+	list := backupRequest()
+	list.Op, list.Backup, list.List = proto.OpList, nil, &proto.List{}
+	usage := backupRequest()
+	usage.Op, usage.Backup = proto.OpUsage, nil
+	shared := backupRequest()
+	shared.Op, shared.Backup, shared.Share = proto.OpUsage, nil, true
+	for _, c := range []struct {
+		req      *proto.Request
+		readOnly bool
+	}{{backupRequest(), false}, {list, true}, {usage, true}, {shared, false}} {
+		_, spec, err := helperSpec(Invocation{Request: c.req, Target: &Target{Root: "/mnt/disk"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := spec.Mounts[1]; m.Target != helperTarget || m.ReadOnly != c.readOnly {
+			t.Errorf("%s (share %v): target mount %+v", c.req.Op, c.req.Share, m)
+		}
+		_, spec, err = helperSpec(Invocation{Request: c.req, Target: &Target{Share: &docker.Share{Type: "nfs", Addr: "nas", Path: "/x"}}})
+		if err != nil || spec.Share.ReadOnly != c.readOnly {
+			t.Errorf("%s (share %v): share %+v, %v", c.req.Op, c.req.Share, spec.Share, err)
+		}
 	}
 }

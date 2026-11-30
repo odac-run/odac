@@ -648,11 +648,9 @@ func (m *Manager) readDefinition(ctx context.Context, a settings.Access, target 
 		defer os.RemoveAll(tmp)
 		dir = tmp
 	}
-	dest := filepath.Join(dir, "definition-"+s.Source.App)
-	if err := os.RemoveAll(dest); err != nil {
-		return nil, err
-	}
-	if err := os.Mkdir(dest, 0o700); err != nil {
+	// The name stays out of the path: it comes from the repository.
+	dest, err := os.MkdirTemp(dir, "definition-")
+	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(dest)
@@ -686,6 +684,23 @@ func (m *Manager) imageCheck(ctx context.Context, a settings.Access, req Restore
 		return img, BlockedImageMismatch
 	}
 	return img, ""
+}
+
+// recheckImage compares the point's image again once the app is held: a
+// version switch could run while the restore waited for its slot and its
+// safety copy, and the hold is what keeps the next one out.
+func (m *Manager) recheckImage(ap *appPlan) error {
+	if ap.out == nil || ap.out.Image == nil {
+		return nil
+	}
+	cur, ok := m.cfg.Control.AppDefinition(ap.name)
+	if !ok || definitionImage(cur) == ap.out.Image.Current {
+		return nil
+	}
+	if img, blocked := compareImages(ap.out.Image.Point, definitionImage(cur)); blocked {
+		return refusal(settings.CodeImageMismatch, "App %s ran %s when this point was taken and runs %s now. Change its version back before restoring this data.", ap.name, img.Point, img.Current)
+	}
+	return nil
 }
 
 // workDir makes a private directory under <base>/backup/restore.
@@ -911,6 +926,10 @@ func (m *Manager) acquireRestore(ctx context.Context, target string) error {
 	}()
 	for {
 		m.mu.Lock()
+		if m.released {
+			m.mu.Unlock()
+			return errReleased
+		}
 		if !m.backupSlot && m.busy[target] == "" {
 			m.backupSlot = true
 			m.busy[target] = KindRestore
@@ -1131,6 +1150,9 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 		if err := save(); err != nil {
 			return err
 		}
+		if err := m.recheckImage(ap); err != nil {
+			return err
+		}
 	}
 
 	if err := phase(phaseStage); err != nil {
@@ -1319,8 +1341,11 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 		return fmt.Errorf("backup: app %s is gone", ap.name)
 	}
 	ap.app = app
-	root := m.cfg.Control.AppsDir()
+	rawRoot := m.cfg.Control.AppsDir()
+	root := rawRoot
 	if root != "" {
+		rawRoot = filepath.Clean(rawRoot)
+		root = rawRoot
 		if r, err := filepath.EvalSymlinks(root); err == nil {
 			root = r
 		}
@@ -1345,14 +1370,26 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 		}
 	}
 	used := map[string]bool{}
-	for _, v := range ap.app.Volumes {
+	for i, v := range ap.app.Volumes {
 		name := consistency.DirName(v.Container)
 		path := filepath.Clean(v.Host)
-		if root != "" && !within(path, root) {
+		switch {
+		case root == "" || within(path, root):
+		case within(path, rawRoot):
+			// Only the apps directory's own path is resolved: below it
+			// every element is checked, and resolving one would hide a
+			// symlink an app placed there.
+			rel, _ := filepath.Rel(rawRoot, path)
+			path = filepath.Join(root, rel)
+		default:
+			// A directory the operator chose outside the apps directory.
 			if r, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
 				path = filepath.Join(r, filepath.Base(path))
 			}
 		}
+		// Every later lookup by host path (a dump's file, ClickHouse's
+		// parts) must find this volume under the same name.
+		ap.app.Volumes[i].Host = path
 		vj := &volumeJob{App: ap.name, Path: path, Root: root, source: name}
 		switch {
 		case fresh[v.Container]:
@@ -1451,6 +1488,12 @@ func (m *Manager) placeExtras(ctx context.Context, p *restorePlan, ap *appPlan) 
 			}
 			dest = host
 		default:
+			// Parts of another local disk are stored, but the load attaches
+			// only what it finds under the default disk: say so, or the
+			// tables on that disk come back empty without a word.
+			if strings.HasPrefix(s.Source.Name, "clickhouse-parts-") {
+				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("the MergeTree parts of a ClickHouse disk other than default (%s) are not restored; their tables come back without that data", s.Source.Name))
+			}
 			continue
 		}
 		v := ap.volumeHolding(dest)
@@ -1636,10 +1679,23 @@ func (m *Manager) crashCheck(container string, base int) func(context.Context) e
 // attachParts moves each frozen part into its table's detached directory
 // and attaches it. The tables were made again with their UUIDs, so a part
 // stored under store/<prefix>/<uuid>/ belongs to the table with that UUID.
+// ClickHouse runs by now and can write both trees, so every step goes
+// through directories held open from the volume's trusted root, never a
+// path a symlink could send elsewhere.
 func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, load *consistency.Load) error {
 	root := consistency.ClickHouseRoot(ap.app)
 	staging, ok := consistency.HostPath(ap.app, root+"/"+partsStaging(p))
-	if !ok || !isDir(staging) {
+	if !ok {
+		return nil
+	}
+	sv := ap.volumeHolding(staging)
+	if sv == nil {
+		return fmt.Errorf("backup: ClickHouse's parts of %s are not on a volume this restore holds", ap.name)
+	}
+	if err := checkPath(sv.trusted(), staging); err != nil {
+		return err
+	}
+	if !isDir(staging) {
 		return nil
 	}
 	tables, disk, err := load.Tables(ctx)
@@ -1650,55 +1706,129 @@ func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, 
 	if !ok {
 		return fmt.Errorf("backup: ClickHouse's disk %s is not on a volume", disk)
 	}
-	v := ap.volumeHolding(staging)
+	dv := ap.volumeHolding(data)
+	if dv == nil {
+		return fmt.Errorf("backup: ClickHouse's disk %s is not on a volume this restore holds", disk)
+	}
+	store, err := openPinned(sv.trusted(), filepath.Join(staging, "store"))
+	if errors.Is(err, os.ErrNotExist) {
+		return os.RemoveAll(staging)
+	}
+	if err != nil {
+		return err
+	}
+	defer store.Close()
 	parts := map[string][]string{}
-	store := filepath.Join(staging, "store")
-	prefixes, _ := entries(store)
+	prefixes, err := store.names()
+	if err != nil {
+		return err
+	}
+	slices.Sort(prefixes)
 	for _, pre := range prefixes {
-		uuids, _ := entries(filepath.Join(store, pre))
-		for _, uuid := range uuids {
-			ref := tables[uuid]
-			names, _ := entries(filepath.Join(store, pre, uuid))
-			if ref == "" {
-				if len(names) > 0 {
-					ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("ClickHouse parts of table %s have no table to go to", uuid))
-				}
-				continue
-			}
-			detached := filepath.Join(data, "store", pre, uuid, "detached")
-			if err := ensureDir(v.Root, detached, 0o750); err != nil {
-				return err
-			}
-			if st, err := os.Stat(filepath.Dir(detached)); err == nil && os.Geteuid() == 0 {
-				if uid, gid, ok := ownerOf(st); ok {
-					os.Lchown(detached, uid, gid)
-				}
-			}
-			for _, part := range names {
-				if err := os.Rename(filepath.Join(store, pre, uuid, part), filepath.Join(detached, part)); err != nil {
-					return fmt.Errorf("backup: move ClickHouse part %s: %w", part, err)
-				}
-				parts[ref] = append(parts[ref], part)
-			}
+		if err := m.moveParts(ap, store, pre, filepath.Join(data, "store", pre), dv, tables, parts); err != nil {
+			return err
 		}
 	}
 	if err := load.Attach(ctx, parts); err != nil {
 		return err
 	}
+	if err := checkPath(sv.trusted(), staging); err != nil {
+		return err
+	}
 	return os.RemoveAll(staging)
+}
+
+// moveParts moves the parts of one store prefix into their tables'
+// detached directories under dest.
+func (m *Manager) moveParts(ap *appPlan, store *pinnedDir, pre, dest string, dv *volumeJob, tables map[string]string, parts map[string][]string) error {
+	src, err := store.sub(pre)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	uuids, err := src.names()
+	if err != nil {
+		return err
+	}
+	slices.Sort(uuids)
+	for _, uuid := range uuids {
+		if err := m.moveTable(ap, src, uuid, filepath.Join(dest, uuid), dv, tables, parts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *Manager) moveTable(ap *appPlan, pre *pinnedDir, uuid, dest string, dv *volumeJob, tables map[string]string, parts map[string][]string) error {
+	src, err := pre.sub(uuid)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	names, err := src.names()
+	if err != nil {
+		return err
+	}
+	slices.Sort(names)
+	ref := tables[uuid]
+	if ref == "" {
+		if len(names) > 0 {
+			ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("ClickHouse parts of table %s have no table to go to", uuid))
+		}
+		return nil
+	}
+	detached := filepath.Join(dest, "detached")
+	if err := ensureDir(dv.trusted(), detached, 0o750); err != nil {
+		return err
+	}
+	table, err := openPinned(dv.trusted(), dest)
+	if err != nil {
+		return err
+	}
+	defer table.Close()
+	dst, err := table.sub("detached")
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	dst.chownLike(table)
+	for _, part := range names {
+		if !src.isDir(part) {
+			return fmt.Errorf("%w: ClickHouse part %s of table %s is not a directory", ErrUnsafePath, part, uuid)
+		}
+		if err := src.moveTo(part, dst); err != nil {
+			return fmt.Errorf("backup: move ClickHouse part %s: %w", part, err)
+		}
+		parts[ref] = append(parts[ref], part)
+	}
+	return nil
 }
 
 // rollback undoes a restore from its journal: volumes back in reverse
 // order, created apps deleted, and every held app released with the
 // state it had. holds are the holds this process still has; recovery
 // after a restart takes new ones.
+//
+// A rollback that cannot finish leaves the journal for the next start and
+// abandons its holds, so the apps stay stopped and inactive but no lock
+// outlives it. Recovery touches no volume while an app it names exists
+// and cannot be held: it could be running on it.
 func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 	ctl := m.cfg.Control
+	abandon := func(err error) error {
+		for _, h := range holds {
+			h.Abandon()
+		}
+		return err
+	}
 	for _, a := range j.Apps {
 		if holds[a.Name] == nil && (a.Held || a.Created) {
-			h, err := ctl.HoldApp(a.Name)
+			h, err := m.holdForRollback(a.Name)
 			if err != nil {
-				m.log.Warn("Rolling back restore %s: cannot stop %s: %s", j.ID, a.Name, err.Error())
+				if _, exists := ctl.AppDefinition(a.Name); exists {
+					return abandon(fmt.Errorf("cannot stop %s: %w", a.Name, err))
+				}
+				m.log.Warn("Rolling back restore %s: %s is gone: %s", j.ID, a.Name, err.Error())
 				continue
 			}
 			holds[a.Name] = h
@@ -1706,15 +1836,16 @@ func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 			h.Stop()
 		}
 	}
+	save := func() error { return writeJSON(journalFile(m.cfg.BaseDir), j) }
 	var first error
 	for i := len(j.Volumes) - 1; i >= 0; i-- {
 		v := j.Volumes[i]
-		if err := v.rollback(); err != nil && first == nil {
+		if err := v.rollback(save); err != nil && first == nil {
 			first = fmt.Errorf("put back %s: %w", v.Path, err)
 		}
 	}
 	if first != nil {
-		return first
+		return abandon(first)
 	}
 	for _, a := range j.Apps {
 		h := holds[a.Name]
@@ -1739,6 +1870,32 @@ func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 	}
 	return nil
 }
+
+// holdForRollback holds an app for a recovery, which runs as the server
+// starts: another operation (an interrupted image change being recovered)
+// can hold the app for a moment, so a busy app is asked again.
+func (m *Manager) holdForRollback(name string) (AppHold, error) {
+	ctx := context.Background()
+	m.mu.Lock()
+	if m.ctx != nil {
+		ctx = m.ctx
+	}
+	m.mu.Unlock()
+	var err error
+	for range holdAttempts {
+		var h AppHold
+		if h, err = m.cfg.Control.HoldApp(name); err == nil {
+			return h, nil
+		}
+		if !sleep(ctx, m.t.holdRetry) {
+			break
+		}
+	}
+	return nil, err
+}
+
+// holdAttempts bounds holdForRollback.
+const holdAttempts = 12
 
 // recoverRestore finishes what a restore left when this server's
 // predecessor stopped or crashed in the middle of it: a committed one is

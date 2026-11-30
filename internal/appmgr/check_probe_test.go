@@ -123,3 +123,24 @@ func TestCheckDoesNotRestartAnAppStartedDuringItsList(t *testing.T) {
 		t.Fatalf("%d runs of a running app", got)
 	}
 }
+
+// TestCheckLeavesAnAppItsCreateStillOwns: status is not persisted, so a
+// created app looked like one to restart before its create ran it, and the
+// create's own run then found the lock taken and reported success.
+func TestCheckLeavesAnAppItsCreateStillOwns(t *testing.T) {
+	fx := newFixture(t, []any{map[string]any{
+		"id": float64(7), "name": "web", "active": true, "type": "container",
+	}})
+	if !fx.m.tryLockCreating("web") {
+		t.Fatal("creating lock")
+	}
+	fx.checkAndSettle(t)
+	if got := fx.dock.runCallCount(); got != 0 {
+		t.Fatalf("%d runs of an app being created", got)
+	}
+	fx.m.unlockCreating("web")
+	fx.checkAndSettle(t)
+	if got := fx.dock.runCallCount(); got != 1 {
+		t.Fatalf("%d runs once the create let go, want 1", got)
+	}
+}

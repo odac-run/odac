@@ -19,7 +19,7 @@ import (
 )
 
 var (
-	scpLikeURL  = regexp.MustCompile(`^[a-zA-Z0-9_\-.]+@[a-zA-Z0-9.\-_]+:`)
+	scpLikeURL  = regexp.MustCompile(`^[a-zA-Z0-9_.][a-zA-Z0-9_\-.]*@[a-zA-Z0-9._][a-zA-Z0-9.\-_]*:`)
 	commitShaRE = regexp.MustCompile(`^[a-fA-F0-9]{6,40}$`)
 	// greenSuffix matches the green container name suffix produced by
 	// generateRuntimeID: `<appName>-green-<13+digit-ms>_<8-hex>`.
@@ -552,6 +552,17 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 		return res(false, __("App %s is already being processed.", name))
 	}
 	defer m.unlockProcessing(idNum)
+	// A marker no operation holds is a switch a restart cut short: until
+	// recoverImageChange has run, a deploy's container would be removed by it.
+	var pending bool
+	m.cfg.View(func() {
+		if app := m.getLocked(idNum); app != nil {
+			pending = app[imageChangeKey] != nil
+		}
+	})
+	if pending {
+		return res(false, __("App %s is already being processed.", name))
+	}
 
 	// The override is the caller's standing choice, not this build's
 	// outcome, so it is stored before the build and stays when it fails.
@@ -592,12 +603,11 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 			logCtrl.Finalize(false)
 		}
 		// Cleanup a leaked green container if ZDD failed mid-flight.
+		// A green that never started or already exited is left over too.
 		if greenName != "" {
-			if status := m.deps.Docker.GetStatus(greenName); status.Running {
-				m.log.Log("ZDD Cleanup: Removing leaked temporary container %s due to redeploy abort.", greenName)
-				m.deps.Docker.Stop(greenName)
-				m.deps.Docker.Remove(greenName)
-			}
+			m.log.Log("ZDD Cleanup: Removing temporary container %s due to redeploy abort.", greenName)
+			m.deps.Docker.Stop(greenName)
+			m.deps.Docker.Remove(greenName)
 			m.cleanupGreenArtifacts(greenName)
 		}
 		m.set(idNum, map[string]any{"status": "errored"})

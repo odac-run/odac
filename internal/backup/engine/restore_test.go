@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -25,5 +26,38 @@ func TestRestoreGuardKeepsEntriesInside(t *testing.T) {
 		if err := g.check(rel, true); !errors.Is(err, ErrUnsafeEntry) {
 			t.Errorf("%q passed the guard: %v", rel, err)
 		}
+	}
+}
+
+func TestRestoreGuardClaimsEachPathOnce(t *testing.T) {
+	dir := t.TempDir()
+	g := &guardedOutput{FilesystemOutput: &restore.FilesystemOutput{TargetPath: dir}}
+	if err := g.check("foo", true); err != nil {
+		t.Fatal(err)
+	}
+	// The first entry has not been written yet: the second of the same
+	// name still finds nothing on disk.
+	if err := g.check("foo", true); !errors.Is(err, ErrUnsafeEntry) {
+		t.Fatalf("a name restored twice in parallel passed: %v", err)
+	}
+	os.Symlink(t.TempDir(), filepath.Join(dir, "link"))
+	if err := g.FinishDirectory(context.Background(), "link", nil); !errors.Is(err, ErrUnsafeEntry) {
+		t.Fatalf("attributes set through a symlink: %v", err)
+	}
+}
+
+func TestEmptyOrAbsent(t *testing.T) {
+	dir := t.TempDir()
+	if err := emptyOrAbsent(filepath.Join(dir, "none")); err != nil {
+		t.Fatal(err)
+	}
+	if err := emptyOrAbsent(dir); err != nil {
+		t.Fatal(err)
+	}
+	full := t.TempDir()
+	os.WriteFile(filepath.Join(full, "x"), nil, 0o600)
+	os.Symlink(full, filepath.Join(dir, "link"))
+	if err := emptyOrAbsent(filepath.Join(dir, "link")); !errors.Is(err, ErrTargetNotEmpty) {
+		t.Fatalf("a symlinked target: %v", err)
 	}
 }

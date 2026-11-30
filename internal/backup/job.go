@@ -249,6 +249,16 @@ func isDir(p string) bool {
 	return err == nil && st.IsDir()
 }
 
+// plainDir reports whether d is a directory reached from its volume
+// without a symlink, which its container could have put there.
+func plainDir(d consistency.Dir) bool {
+	if d.Root == "" {
+		return isDir(d.Path)
+	}
+	st, err := os.Lstat(d.Path)
+	return err == nil && st.IsDir() && checkPath(d.Root, d.Path) == nil
+}
+
 // jobApps are the apps a job takes, in order.
 func jobApps(j settings.Job, all []settings.App) []string {
 	if !j.AllApps {
@@ -285,7 +295,7 @@ func (m *Manager) plan(ctx context.Context, name, run string) (*consistency.Plan
 	}
 	dirs := plan.Dirs[:0]
 	for _, d := range plan.Dirs {
-		if d.Prepared || isDir(d.Path) {
+		if d.Prepared || plainDir(d) {
 			dirs = append(dirs, d)
 			continue
 		}
@@ -354,7 +364,7 @@ func preparedItems(items []proto.Item, plans []*consistency.Plan) []proto.Item {
 	missing := map[string]bool{}
 	for _, pl := range plans {
 		for _, d := range pl.Dirs {
-			if d.Prepared && !isDir(d.Path) {
+			if d.Prepared && !plainDir(d) {
 				missing[d.Path] = true
 			}
 		}
@@ -366,7 +376,7 @@ func preparedItems(items []proto.Item, plans []*consistency.Plan) []proto.Item {
 }
 
 func dirItem(job, app string, d consistency.Dir) proto.Item {
-	return proto.Item{Source: proto.Source{Job: job, App: app, Name: d.Name}, Consistency: d.Consistency, Dir: d.Path}
+	return proto.Item{Source: proto.Source{Job: job, App: app, Name: d.Name}, Consistency: d.Consistency, Dir: d.Path, Root: d.Root}
 }
 
 // weakest is the level a set of pieces can promise together.

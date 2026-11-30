@@ -596,9 +596,19 @@ func TestDamagedStateIsSetAside(t *testing.T) {
 func TestInitUsesTheCache(t *testing.T) {
 	h := newHarness(t)
 	a, _ := h.set.Access("t1", settings.AccessOptions{Write: true})
-	if _, err := h.m.Init(context.Background(), a); err != nil {
+	if _, err := h.m.Init(context.Background(), "t1", a); err != nil {
 		t.Fatal(err)
 	}
+	// A run holding the target keeps init out: init's owner number
+	// would make the run's own read as a clone's.
+	h.m.mu.Lock()
+	h.m.busy["t1"] = KindBackup
+	h.m.mu.Unlock()
+	var se *settings.Error
+	if _, err := h.m.Init(context.Background(), "t1", a); !errors.As(err, &se) || se.Code != settings.CodeInUse {
+		t.Fatalf("init beside a run: %v", err)
+	}
+	h.m.free("t1", KindBackup)
 	c := h.run.ops(proto.OpInit)
 	if len(c) != 1 || c[0].req.Repo.CacheDir == "" || c[0].req.Repo.Owner == nil {
 		t.Fatalf("init %+v", c)
@@ -864,5 +874,56 @@ func TestStopWhileSchedulingHasNoWorkerRace(t *testing.T) {
 		h.m.Start()
 		h.m.poke()
 		h.m.Stop()
+	}
+}
+
+// A restore that started waiting for the slot while the schedule picked a
+// backup keeps it: the backup claims the slot before writing its state,
+// and never over a waiting restore.
+func TestStartBackupDoesNotTakeASlotARestoreWaitsFor(t *testing.T) {
+	h := newHarness(t)
+	h.app("web")
+	j := h.job("j1", "t1", 60, "web")
+	h.m.mu.Lock()
+	h.m.restoreWait["t1"] = 1
+	h.m.mu.Unlock()
+	h.m.startBackup(context.Background(), candidate{job: j}, h.clock.Now())
+	h.m.workers.Wait()
+	h.m.mu.Lock()
+	slot, busy := h.m.backupSlot, h.m.busy["t1"]
+	h.m.mu.Unlock()
+	if slot || busy != "" {
+		t.Fatalf("slot %v, target %q", slot, busy)
+	}
+	h.m.state.view(func(d *stateData) {
+		if js := d.Jobs[j.ID]; js != nil && js.Running != "" {
+			t.Fatalf("a run was marked running: %+v", js)
+		}
+	})
+}
+
+// TestBusyHostPostponesAFollowUpWithinALimit: a follow-up's job has its next
+// run a period away, and the postponement was read only from due jobs, so
+// on a busy host the follow-up waited until it expired.
+func TestBusyHostPostponesAFollowUpWithinALimit(t *testing.T) {
+	h := newHarness(t)
+	h.app("db")
+	h.job("j1", "t1", 60, "db")
+	h.m.state.update(func(d *stateData) {
+		d.job("j1").Next = ms(h.clock.Now().Add(12 * time.Hour))
+		d.FollowUps = map[string]*followUp{"j1": {Run: "20261122T090000Z-aaaaaa", Apps: []string{"db"},
+			Until: ms(h.clock.Now().Add(24 * time.Hour)), Scheduled: ms(h.clock.Now())}}
+	})
+	h.m.cfg.Load = func() sysinfo.Load { return sysinfo.Load{Cores: 2, Load1: 9} }
+	h.m.schedule(context.Background())
+	h.m.workers.Wait()
+	if len(h.run.ops(proto.OpBackup)) != 0 {
+		t.Fatal("a busy host ran the follow-up")
+	}
+	h.clock.Add(h.m.t.maxPostpone + time.Minute)
+	h.m.schedule(context.Background())
+	h.m.workers.Wait()
+	if len(h.run.ops(proto.OpBackup)) != 1 {
+		t.Fatal("the follow-up was postponed past its limit")
 	}
 }

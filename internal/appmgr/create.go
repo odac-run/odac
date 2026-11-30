@@ -178,7 +178,7 @@ func (m *Manager) Create(caller api.Caller, config any) *api.Result {
 	case "app":
 		return m.createFromRecipe(caller, cfg)
 	case "git", "github": // github is a legacy alias
-		return m.createFromGit(cfg)
+		return m.createFromGit(caller, cfg)
 	case "template":
 		return m.createFromTemplatePayload(caller, cfg)
 	default:
@@ -322,15 +322,17 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 		m.clog.Log("createFromRecipe: App %s already exists", name)
 		return res(false, __("App %s already exists", name))
 	}
-	if refusal := appBindRefusal(caller, filepath.Join(m.appsPath(), name), toMapSlice(recipe["volumes"]), recipe["configs"]); refusal != "" {
-		m.clog.Log("createFromRecipe: %s", refusal)
-		return res(false, refusal)
-	}
 	if !m.tryLockCreating(name) {
 		m.clog.Log("createFromRecipe: App %s is already being created", name)
 		return res(false, __("App %s is already being created", name))
 	}
 	defer m.unlockCreating(name)
+	// Under the lock: a create of the same name that ended a moment ago
+	// has left its directory.
+	if refusal := appBindRefusal(caller, filepath.Join(m.appsPath(), name), toMapSlice(recipe["volumes"]), recipe["configs"]); refusal != "" {
+		m.clog.Log("createFromRecipe: %s", refusal)
+		return res(false, refusal)
+	}
 
 	// Register the logger SYNCHRONOUSLY to prevent races with Hub requests.
 	logger := m.getLoggerInstance(name)
@@ -548,6 +550,12 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 				conflict = res(false, __("App %s is already being created", containerName))
 				return
 			}
+			for _, taken := range nameMap {
+				if taken == containerName {
+					conflict = res(false, __("App %s is already being created", containerName))
+					return
+				}
+			}
 			nameMap[key] = containerName
 		}
 	})
@@ -555,7 +563,24 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		return conflict
 	}
 
-	// Phase 2b: bind sources, once every member has its directory name.
+	// Acquire creation locks for all template members, giving back the
+	// ones taken when another create holds a name.
+	var locked []string
+	defer func() {
+		for _, name := range locked {
+			m.unlockCreating(name)
+			m.deps.Docker.UnregisterBuildLogger(name)
+		}
+	}()
+	for _, key := range orderedKeys {
+		if !m.tryLockCreating(nameMap[key]) {
+			return res(false, __("App %s is already being created", nameMap[key]))
+		}
+		locked = append(locked, nameMap[key])
+	}
+
+	// Phase 2b: bind sources, once every member has its directory name and
+	// its lock.
 	for _, key := range orderedKeys {
 		appDef, _ := templateApps[key].(map[string]any)
 		appDir := filepath.Join(m.appsPath(), nameMap[key])
@@ -564,17 +589,6 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 			return res(false, refusal)
 		}
 	}
-
-	// Acquire creation locks atomically for all template members.
-	for _, key := range orderedKeys {
-		m.tryLockCreating(nameMap[key])
-	}
-	defer func() {
-		for _, key := range orderedKeys {
-			m.unlockCreating(nameMap[key])
-			m.deps.Docker.UnregisterBuildLogger(nameMap[key])
-		}
-	}()
 
 	deploy := func() error {
 		// Phase 3: pre-generate all environment variables.
@@ -741,7 +755,7 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 }
 
 // createFromGit ports #fromGit.
-func (m *Manager) createFromGit(cfg map[string]any) *api.Result {
+func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Result {
 	url, _ := cfg["url"].(string)
 	token, _ := cfg["token"].(string)
 	branch, _ := cfg["branch"].(string)
@@ -818,6 +832,10 @@ func (m *Manager) createFromGit(cfg map[string]any) *api.Result {
 	appDir := filepath.Join(m.appsPath(), name)
 	m.clog.Log("createFromGit: App directory: %s", appDir)
 
+	// Only the operator may replace what an earlier app of the name left.
+	if !caller.Root && leftBehind(appDir) {
+		return res(false, __("The directory of an earlier app named %s is still on disk. An app may only create an app under a name that left nothing behind.", name))
+	}
 	if _, err := os.Stat(appDir); err == nil {
 		m.clog.Log("createFromGit: Removing existing directory")
 		if err := os.RemoveAll(appDir); err != nil {

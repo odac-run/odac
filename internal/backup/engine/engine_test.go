@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -20,6 +22,8 @@ import (
 	"github.com/kopia/kopia/repo/maintenance"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
+
+	"odac/internal/backup/proto"
 )
 
 const (
@@ -644,7 +648,10 @@ func TestFromManifestSkipsCheckpointsAndForeignSnapshots(t *testing.T) {
 	cli := &snapshot.Manifest{Source: snapshot.SourceInfo{UserName: userName}}
 	other := *ok
 	other.Source.UserName = "root"
-	for name, m := range map[string]*snapshot.Manifest{"checkpoint": &checkpoint, "cli": cli, "other user": &other} {
+	climbing := *ok
+	climbing.Tags = maps.Clone(tags)
+	climbing.Tags[tagApp] = "x/../../../../config"
+	for name, m := range map[string]*snapshot.Manifest{"checkpoint": &checkpoint, "cli": cli, "other user": &other, "climbing app": &climbing} {
 		if _, keep := fromManifest(m); keep {
 			t.Errorf("%s manifest was listed", name)
 		}
@@ -704,5 +711,27 @@ func TestProgressCountsWork(t *testing.T) {
 	}
 	if again.Files() != 2 || again.Bytes() != mib+mib/2 {
 		t.Fatalf("unchanged files must count too: %d files, %d bytes", again.Files(), again.Bytes())
+	}
+}
+
+// TestListedPathsFitOneEventLine: a result reaches the server as one line
+// of at most proto.MaxLine, and a stored snapshot whose result did not fit
+// was recorded as a failed run.
+func TestListedPathsFitOneEventLine(t *testing.T) {
+	long := strings.Repeat("d/", 2047) + "f"
+	many := make([]string, 20000)
+	for i := range many {
+		many[i] = long
+	}
+	res := BackupResult{TornPaths: firstPaths(many), StalePaths: firstPaths(many), SQLitePaths: firstPaths(many)}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.TornPaths) == 0 || len(raw) > proto.MaxLine/2 {
+		t.Fatalf("%d paths, %d bytes", len(res.TornPaths), len(raw))
+	}
+	if short := firstPaths(make([]string, 500)); len(short) != maxListedPaths {
+		t.Fatalf("%d short paths listed", len(short))
 	}
 }

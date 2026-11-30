@@ -792,3 +792,18 @@ func TestDeleteTakesASnapshotFirst(t *testing.T) {
 		t.Fatalf("events %v", snap.events)
 	}
 }
+
+// TestCleanupGreenArtifactsEndsTheGreensLogStream: dropping the stream
+// from the map without ending it left its goroutine and its log file open.
+func TestCleanupGreenArtifactsEndsTheGreensLogStream(t *testing.T) {
+	fx := newFixture(t, nil)
+	green := "web-green-1700000000000_abcdef12"
+	stopped := false
+	fx.m.mu.Lock()
+	fx.m.logStreams[green] = &runtimeStream{stopStream: func() { stopped = true }}
+	fx.m.mu.Unlock()
+	fx.m.cleanupGreenArtifacts(green)
+	if !stopped {
+		t.Fatal("the green's log stream was left running")
+	}
+}

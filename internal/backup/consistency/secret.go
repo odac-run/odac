@@ -66,6 +66,18 @@ func plainSecret(s string) error {
 	return nil
 }
 
+// plainSecrets is plainSecret for every value of a secret file: a user
+// name shares its line with the password, so a line break in either adds
+// a line the file's reader takes for another entry.
+func plainSecrets(values ...string) error {
+	for _, v := range values {
+		if err := plainSecret(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // pgpassField escapes a .pgpass field.
 func pgpassField(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `:`, `\:`).Replace(s)

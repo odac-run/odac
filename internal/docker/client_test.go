@@ -602,7 +602,7 @@ func TestCloneRepoCommandAssembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := f.created[0]
-	if got := call.Config.Cmd[0]; got != withHead(`git clone --depth 1 --branch "$GIT_BRANCH" "$GIT_REMOTE_URL" .`) {
+	if got := call.Config.Cmd[0]; got != withHead(`git clone --depth 1 --branch "$GIT_BRANCH" -- "$GIT_REMOTE_URL" .`) {
 		t.Errorf("cmd = %q", got)
 	}
 	wantEnv := []string{
@@ -642,7 +642,7 @@ func TestCloneRepoNoBranchNoToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := f.created[0]
-	if got := call.Config.Cmd[0]; got != withHead(`git clone --depth 1 "$GIT_REMOTE_URL" .`) {
+	if got := call.Config.Cmd[0]; got != withHead(`git clone --depth 1 -- "$GIT_REMOTE_URL" .`) {
 		t.Errorf("cmd = %q", got)
 	}
 	wantEnv := []string{
@@ -680,7 +680,7 @@ func TestFetchRepoCommandAssembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := f.created[0]
-	want := withHead(resetConfigScript + `git fetch --depth 1 origin "$GIT_COMMIT_SHA" && git reset --hard "$GIT_COMMIT_SHA"`)
+	want := withHead(resetConfigScript + `git fetch --depth 1 -- origin "$GIT_COMMIT_SHA" && git reset --hard FETCH_HEAD --`)
 	if got := call.Config.Cmd[0]; got != want {
 		t.Errorf("cmd = %q", got)
 	}

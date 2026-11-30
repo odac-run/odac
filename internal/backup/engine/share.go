@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
+	"odac/internal/backup/plainfile"
 	"odac/internal/serverid"
 )
 
@@ -126,25 +126,10 @@ func ReadPeers(ctx context.Context, st Storage, self string) ([]PeerUsage, error
 	return out, nil
 }
 
-// readSmall decodes a regular file of at most ownerMaxSize bytes.
+// readSmall decodes a regular file of at most ownerMaxSize bytes, never
+// through a symlink and never waiting on a FIFO another server left.
 func readSmall(path string, v any) error {
-	link, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !link.Mode().IsRegular() || link.Size() > ownerMaxSize {
-		return fmt.Errorf("%s is not a small regular file", filepath.Base(path))
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	// Replaced by something else between the two looks.
-	if fi, err := f.Stat(); err != nil || !os.SameFile(fi, link) {
-		return fmt.Errorf("%s changed while it was read", filepath.Base(path))
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, ownerMaxSize))
+	raw, err := plainfile.ReadSmall(path, ownerMaxSize)
 	if err != nil {
 		return err
 	}

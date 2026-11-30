@@ -136,6 +136,15 @@ func ensureDir(root, p string, perm os.FileMode) error {
 }
 
 func (v *volumeJob) staging() string { return filepath.Join(v.Path, v.Staging) }
+
+// trusted is where a walk to a path inside v may start: the restore's
+// trusted root, or the volume itself when it lies outside that root.
+func (v *volumeJob) trusted() string {
+	if v.Root != "" && within(v.Path, v.Root) {
+		return v.Root
+	}
+	return v.Path
+}
 func (v *volumeJob) keep() string {
 	if v.Beside {
 		return filepath.Join(filepath.Dir(v.Path), v.Keep)
@@ -255,8 +264,10 @@ func (v *volumeJob) moveIn() error {
 }
 
 // rollback puts the volume back as it was before the restore, from
-// whatever phase it reached.
-func (v *volumeJob) rollback() error {
+// whatever phase it reached. save records each phase it leaves behind
+// before the next step: a rollback run again from a stale volIn would
+// delete the originals it had already put back.
+func (v *volumeJob) rollback(save func() error) error {
 	if v.Mode == modeNew {
 		return nil
 	}
@@ -273,8 +284,12 @@ func (v *volumeJob) rollback() error {
 				return err
 			}
 		}
+		v.Phase = volOut
+		if err := save(); err != nil {
+			return err
+		}
 	}
-	if v.Phase == volOut || v.Phase == volIn {
+	if v.Phase == volOut {
 		names, err := entries(v.keep())
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -283,6 +298,10 @@ func (v *volumeJob) rollback() error {
 			if err := os.Rename(filepath.Join(v.keep(), n), filepath.Join(v.Path, n)); err != nil {
 				return err
 			}
+		}
+		v.Phase = ""
+		if err := save(); err != nil {
+			return err
 		}
 	}
 	if v.Keep != "" {
@@ -425,12 +444,25 @@ func writeDefinition(dir string, def map[string]any) error {
 // maxDefinition bounds a definition read back from a repository.
 const maxDefinition = 4 << 20
 
+// readDefinitionFile reads a definition the helper restored. The
+// repository decides what lands there, so a symlink or a special file is
+// refused rather than followed by a root process.
 func readDefinitionFile(p string) (map[string]any, error) {
+	lst, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !lst.Mode().IsRegular() {
+		return nil, errors.New("backup: the stored definition is not a regular file")
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if st, err := f.Stat(); err != nil || !os.SameFile(lst, st) {
+		return nil, errors.New("backup: the stored definition changed while it was opened")
+	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxDefinition+1))
 	if err != nil {
 		return nil, err

@@ -280,6 +280,10 @@ func (m *Manager) CreateRestoredApp(def map[string]any, name string, renames map
 		drop("%d host devices", len(devs))
 	}
 	delete(rec, "devices")
+	if priv, _ := rec["privileged"].(string); priv != "" {
+		drop("the privileged mode %s", priv)
+	}
+	delete(rec, "privileged")
 	if netmode.IsHost(rec["networkMode"]) {
 		drop("host networking")
 	}
@@ -314,7 +318,9 @@ func (m *Manager) CreateRestoredApp(def map[string]any, name string, renames map
 				continue
 			}
 			if configFile(appsPath, host) {
-				if st, err := os.Stat(host); err != nil || !st.Mode().IsRegular() {
+				// Only the copied app's own file, never another app's,
+				// and never through a symlink.
+				if !ownConfigFile(appsPath, old, host) {
 					drop("the config file %s, which is not on this server", container)
 					continue
 				}
@@ -416,7 +422,42 @@ func relocate(host, old, container string) string {
 	return filepath.Join("volumes", slug)
 }
 
+// ownConfigFile reports whether host is a regular file below
+// <apps>/<old>/configs reached without a symlink.
+func ownConfigFile(appsPath, old, host string) bool {
+	rel, err := filepath.Rel(appsPath, host)
+	if err != nil || old == "" {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	if len(parts) < 3 || parts[0] != old || parts[1] != "configs" {
+		return false
+	}
+	cur := appsPath
+	for i, name := range parts {
+		cur = filepath.Join(cur, name)
+		st, err := os.Lstat(cur)
+		if err != nil || st.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if i == len(parts)-1 {
+			return st.Mode().IsRegular()
+		}
+		if !st.IsDir() {
+			return false
+		}
+	}
+	return false
+}
+
 func copyFile(src, dst string) error {
+	lst, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !lst.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", src)
+	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -425,6 +466,9 @@ func copyFile(src, dst string) error {
 	st, err := in.Stat()
 	if err != nil {
 		return err
+	}
+	if !os.SameFile(lst, st) {
+		return fmt.Errorf("%s changed while it was opened", src)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -480,7 +524,7 @@ func RenameHosts(s string, renames map[string]string) string {
 	var b strings.Builder
 	i := 0
 	for i < len(s) {
-		if hostStart(s, i) {
+		if hostStart(s, i) && !userinfo(s, i) {
 			j := i
 			for j < len(s) && nameChar(s[j]) {
 				j++
@@ -512,6 +556,24 @@ func hostStart(s string, i int) bool {
 		return true
 	case '/':
 		return i >= 2 && s[i-2] == '/'
+	}
+	return false
+}
+
+// userinfo reports a name at i that an "@" follows within the same
+// authority: "postgres://postgres:pw@postgres" names the user postgres
+// first, which must keep its name when the host is renamed.
+func userinfo(s string, i int) bool {
+	if i > 0 && s[i-1] == '@' {
+		return false
+	}
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '@':
+			return true
+		case '/', '?', '#', ',', ';', ' ':
+			return false
+		}
 	}
 	return false
 }

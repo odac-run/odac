@@ -1003,6 +1003,230 @@ func TestDisconnectOtherReasonKeepsConfig(t *testing.T) {
 	}
 }
 
+// kick mirrors the Hub's disconnect(): an unsigned {"type":"disconnect"}
+// text frame, then a close with code (1008 in production).
+func (fc *fakeCloud) kick(t *testing.T, reason string, code websocket.StatusCode) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"type":      "disconnect",
+		"reason":    reason,
+		"timestamp": time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc.sendRaw(t, raw)
+	fc.mu.Lock()
+	conn := fc.conns[len(fc.conns)-1]
+	fc.mu.Unlock()
+	conn.Close(code, "")
+}
+
+func (fc *fakeCloud) connCount() int {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	return len(fc.conns)
+}
+
+func (fx *hubFixture) reconnectIn() time.Duration {
+	fx.h.ws.mu.Lock()
+	defer fx.h.ws.mu.Unlock()
+	return fx.h.ws.nextReconnect.Sub(time.Now())
+}
+
+func (fx *hubFixture) forceReconnectWindow() {
+	fx.h.ws.mu.Lock()
+	fx.h.ws.nextReconnect = time.Time{}
+	fx.h.ws.mu.Unlock()
+}
+
+func (fx *hubFixture) drainDials() {
+	for len(fx.dials) > 0 {
+		<-fx.dials
+	}
+}
+
+func (fx *hubFixture) expectNoDial(t *testing.T) {
+	t.Helper()
+	fx.h.Check()
+	select {
+	case tok := <-fx.dials:
+		t.Fatalf("dialed with %q", tok)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestPlanSuspendedKeepsTokenAndSleepsLong(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.drainDials()
+
+	fx.cloud.kick(t, "plan_suspended", websocket.StatusPolicyViolation)
+	waitFor(t, "close", func() bool { return !fx.h.ws.connected() && fx.reconnectIn() > time.Minute })
+
+	if hubCfg := fx.cfg.Map("hub"); hubCfg["token"] != testToken || hubCfg["secret"] != testSecret {
+		t.Fatalf("credentials changed on plan_suspended: %v", hubCfg)
+	}
+	first := suspendedBackoff[0]
+	if got := fx.reconnectIn(); got < first-time.Second || got > first+time.Duration(float64(first)*suspendedJitter) {
+		t.Fatalf("first suspended wait = %v, want ~%v", got, first)
+	}
+	fx.expectNoDial(t)
+
+	// The next attempt is suspended again: the ladder climbs.
+	fx.forceReconnectWindow()
+	fx.h.Check()
+	if tok := <-fx.dials; tok != testToken {
+		t.Fatalf("redialed with %q", tok)
+	}
+	waitFor(t, "second socket", func() bool { return fx.cloud.connCount() == 2 && fx.h.ws.connected() })
+	fx.cloud.kick(t, "plan_suspended", websocket.StatusPolicyViolation)
+	second := suspendedBackoff[1]
+	waitFor(t, "second close", func() bool { return !fx.h.ws.connected() && fx.reconnectIn() > second-time.Second })
+
+	// Back on the plan: a connection that ends for any other reason
+	// returns to the normal 5-20s window.
+	fx.forceReconnectWindow()
+	fx.h.Check()
+	<-fx.dials
+	waitFor(t, "third socket", func() bool { return fx.cloud.connCount() == 3 && fx.h.ws.connected() })
+	fx.cloud.mu.Lock()
+	fx.cloud.conns[2].CloseNow()
+	fx.cloud.mu.Unlock()
+	waitFor(t, "third close", func() bool { return !fx.h.ws.connected() })
+	if got := fx.reconnectIn(); got > 21*time.Second {
+		t.Fatalf("normal window not restored: %v", got)
+	}
+	fx.h.ws.mu.Lock()
+	streak := fx.h.ws.suspendedStreak
+	fx.h.ws.mu.Unlock()
+	if streak != 0 {
+		t.Fatalf("suspended streak = %d after a normal close", streak)
+	}
+}
+
+func TestSuspendedBackoffLadderCaps(t *testing.T) {
+	c := newWSClient()
+	last := suspendedBackoff[len(suspendedBackoff)-1]
+	for i := 0; i < len(suspendedBackoff)+3; i++ {
+		c.mu.Lock()
+		got := c.scheduleSuspendedLocked()
+		c.mu.Unlock()
+		want := suspendedBackoff[min(i, len(suspendedBackoff)-1)]
+		if got < want || got > want+time.Duration(float64(want)*suspendedJitter) {
+			t.Fatalf("step %d: %v, want ~%v", i, got, want)
+		}
+		if i >= len(suspendedBackoff) && got > last+time.Duration(float64(last)*suspendedJitter) {
+			t.Fatalf("step %d exceeded the cap: %v", i, got)
+		}
+	}
+}
+
+func TestTokenInvalidKickClearsAndStops(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.drainDials()
+
+	fx.cloud.kick(t, "token_invalid", websocket.StatusPolicyViolation)
+	waitFor(t, "credentials cleared", func() bool { return !fx.h.ws.connected() && fx.cfg.Get("hub") == nil })
+
+	// No credentials: Check never dials again, whatever the window says.
+	fx.forceReconnectWindow()
+	fx.expectNoDial(t)
+	fx.expectNoDial(t)
+}
+
+func TestUnsignedReasonNeedsPolicyClose(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+
+	// Without the Hub's 1008 close an unsigned frame changes nothing.
+	fx.cloud.kick(t, "token_invalid", websocket.StatusNormalClosure)
+	waitFor(t, "close", func() bool { return !fx.h.ws.connected() })
+	if fx.cfg.Get("hub") == nil {
+		t.Fatal("unsigned token_invalid without a 1008 close cleared credentials")
+	}
+	if got := fx.reconnectIn(); got > 21*time.Second {
+		t.Fatalf("normal window expected, got %v", got)
+	}
+}
+
+func TestStaleCloseKeepsNewerCredentials(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.cfg.Set("hub", map[string]any{"token": "relinked", "secret": testSecret})
+	fx.h.applyCloseReason(closeEvent{reason: reasonTokenInvalid, token: testToken})
+	if fx.cfg.Map("hub")["token"] != "relinked" {
+		t.Fatal("a stale socket's token_invalid wiped newer credentials")
+	}
+}
+
+func TestLinkAfterTokenInvalidReconnects(t *testing.T) {
+	backend := newFakeHubHTTP(t, 200,
+		`{"result":{"success":true},"data":{"token":"relinked-token","secret":"`+testSecret+`"}}`)
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.drainDials()
+
+	fx.cloud.kick(t, "token_invalid", websocket.StatusPolicyViolation)
+	waitFor(t, "credentials cleared", func() bool { return !fx.h.ws.connected() && fx.cfg.Get("hub") == nil })
+
+	// `odac link <code>` from the dashboard's Reconnect: the Hub binds a new
+	// token to the same server and the agent dials with it at once.
+	fx.h.baseURL = backend.srv.URL
+	if res := fx.h.Auth("RECONN"); !res.Status {
+		t.Fatalf("link failed: %+v", res)
+	}
+	if hubCfg := fx.cfg.Map("hub"); hubCfg["token"] != "relinked-token" || hubCfg["secret"] != testSecret {
+		t.Fatalf("config.hub = %v", hubCfg)
+	}
+	fx.h.Check()
+	select {
+	case tok := <-fx.dials:
+		if tok != "relinked-token" {
+			t.Fatalf("dialed with %q", tok)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no dial after link")
+	}
+	waitFor(t, "reconnected", fx.h.ws.connected)
+	fx.cloud.mu.Lock()
+	h := fx.cloud.headers[len(fx.cloud.headers)-1]
+	fx.cloud.mu.Unlock()
+	if got := h.Get("Authorization"); got != "Bearer relinked-token" {
+		t.Fatalf("Authorization = %q", got)
+	}
+}
+
+func TestLinkWhileSuspendedSkipsTheWait(t *testing.T) {
+	backend := newFakeHubHTTP(t, 200,
+		`{"result":{"success":true},"data":{"token":"relinked-token","secret":"`+testSecret+`"}}`)
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.drainDials()
+
+	fx.cloud.kick(t, "plan_suspended", websocket.StatusPolicyViolation)
+	waitFor(t, "suspended", func() bool { return !fx.h.ws.connected() && fx.reconnectIn() > time.Minute })
+
+	fx.h.baseURL = backend.srv.URL
+	if res := fx.h.Auth("RECONN"); !res.Status {
+		t.Fatalf("link failed: %+v", res)
+	}
+	fx.h.Check()
+	select {
+	case tok := <-fx.dials:
+		if tok != "relinked-token" {
+			t.Fatalf("dialed with %q", tok)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("link did not lift the suspended wait")
+	}
+}
+
 func TestConfigure(t *testing.T) {
 	fx := newHubFixture(t)
 

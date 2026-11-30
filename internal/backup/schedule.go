@@ -167,6 +167,8 @@ type candidate struct {
 	follow *followUp
 	manual bool
 	due    time.Time
+	// postponed is when a busy host first held the job back, zero if not.
+	postponed time.Time
 }
 
 // scheduleBackup starts the most overdue job, one at a time per server.
@@ -181,14 +183,19 @@ func (m *Manager) scheduleBackup(ctx context.Context, jobs []settings.JobView, n
 		return
 	}
 	var cands []candidate
-	var postponed time.Time
 	m.state.view(func(d *stateData) {
 		for _, j := range jobs {
+			js := d.Jobs[j.ID]
+			// A follow-up is postponed like its job's own run: its next
+			// run is already a period away, and it was read from there.
+			var postponed time.Time
+			if js != nil && js.PostponedSince > 0 {
+				postponed = fromMs(js.PostponedSince)
+			}
 			if f := d.FollowUps[j.ID]; f != nil {
 				c := *f
-				cands = append(cands, candidate{job: j, follow: &c, due: fromMs(f.Scheduled)})
+				cands = append(cands, candidate{job: j, follow: &c, due: fromMs(f.Scheduled), postponed: postponed})
 			}
-			js := d.Jobs[j.ID]
 			if js == nil {
 				continue
 			}
@@ -196,10 +203,7 @@ func (m *Manager) scheduleBackup(ctx context.Context, jobs []settings.JobView, n
 				cands = append(cands, candidate{job: j, manual: true, due: fromMs(js.Manual)})
 			}
 			if js.Next <= ms(now) {
-				cands = append(cands, candidate{job: j, due: fromMs(js.Next)})
-				if js.PostponedSince > 0 && (postponed.IsZero() || fromMs(js.PostponedSince).Before(postponed)) {
-					postponed = fromMs(js.PostponedSince)
-				}
+				cands = append(cands, candidate{job: j, due: fromMs(js.Next), postponed: postponed})
 			} else if t := fromMs(js.Next); t.Before(*next) {
 				*next = t
 			}
@@ -251,6 +255,7 @@ func (m *Manager) scheduleBackup(ctx context.Context, jobs []settings.JobView, n
 	// The operator asked for this run, so a busy host does not hold it
 	// back; it still runs at the helper's low priority.
 	if !pick.manual && m.cfg.Load != nil && loaded(m.cfg.Load()) {
+		postponed := pick.postponed
 		if postponed.IsZero() || now.Sub(postponed) < m.t.maxPostpone {
 			m.postpone(pick.job, now, postponed.IsZero())
 			if t := now.Add(m.t.loadRetry); t.Before(*next) {
@@ -284,9 +289,24 @@ func (m *Manager) targetBusy(target string) bool {
 // tracked goroutine. The next run time is written first, so a run handed
 // over in an update is not started again by the next server.
 func (m *Manager) startBackup(ctx context.Context, c candidate, now time.Time) {
-	if m.isReleased() {
+	// The slot is claimed before the state is written: a restore waiting
+	// for it may take it while the write runs.
+	m.mu.Lock()
+	if m.released || m.backupSlot || len(m.restoreWait) > 0 || m.busy[c.job.Target] != "" {
+		m.mu.Unlock()
 		return
 	}
+	m.backupSlot = true
+	m.busy[c.job.Target] = KindBackup
+	m.workers.Add(1)
+	m.mu.Unlock()
+	started := false
+	defer func() {
+		if !started {
+			m.free(c.job.Target, KindBackup)
+			m.workers.Done()
+		}
+	}()
 	rs := runSpec{job: c.job, run: newRunID(now), trigger: triggerSchedule, scheduled: c.due}
 	switch {
 	case c.follow != nil:
@@ -311,15 +331,10 @@ func (m *Manager) startBackup(ctx context.Context, c candidate, now time.Time) {
 	if err != nil {
 		m.log.Error("Failed to save the backup state: %s", err.Error())
 	}
-	m.mu.Lock()
-	if m.released {
-		m.mu.Unlock()
+	if m.isReleased() {
 		return
 	}
-	m.backupSlot = true
-	m.busy[c.job.Target] = KindBackup
-	m.workers.Add(1)
-	m.mu.Unlock()
+	started = true
 	go func() {
 		defer m.workers.Done()
 		defer m.free(c.job.Target, KindBackup)
@@ -521,6 +536,10 @@ func (m *Manager) afterMaintain(target string, rec *RunRecord, res *proto.Result
 				t.Peers = sp.Peers
 			}
 			soon = soon || sp.Garbage > 0
+		}
+		// The snapshot squeeze writes its measured garbage here itself.
+		if target == SnapshotTarget {
+			soon = soon || t.Garbage > 0
 		}
 		for job, used := range tr.jobs {
 			if js := d.Jobs[job]; js != nil {
