@@ -52,7 +52,7 @@ func (p *Planner) planPostgres(ctx context.Context, app App, plan *Plan) ([]stri
 		plan.warn(WarnCredentials, "no Postgres password in the container's environment (POSTGRES_PASSWORD)")
 		return nil, nil
 	}
-	if err := plainSecret(auth.password); err != nil {
+	if err := plainSecrets(auth.user, auth.password); err != nil {
 		plan.warn(WarnCredentials, "%s", err.Error())
 		return nil, nil
 	}

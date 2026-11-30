@@ -178,7 +178,7 @@ func (p *Planner) loadPostgres(ctx context.Context, app App, l *Load) error {
 	if !ok {
 		return errors.New("consistency: no Postgres password in the container's environment (POSTGRES_PASSWORD)")
 	}
-	if err := plainSecret(auth.password); err != nil {
+	if err := plainSecrets(auth.user, auth.password); err != nil {
 		return err
 	}
 	if tool, _, err := p.tool(ctx, app, "psql"); err != nil {

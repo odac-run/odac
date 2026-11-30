@@ -339,6 +339,14 @@ func TestMySQL(t *testing.T) {
 	if cmd[3] != "mariadb-dump" || slices.Contains(cmd, "--set-gtid-purged=OFF") || !slices.Contains(cmd, "--databases") || slices.Contains(cmd, "--all-databases") {
 		t.Errorf("mariadb app user cmd %q", cmd)
 	}
+	// The database name is the app's to set: it ends the options, so a
+	// name like an option stays a name.
+	app.Env["MARIADB_DATABASE"] = "--defaults-file=/tmp/x"
+	pl = plan(t, newPlanner(t, maria, 8<<30), app)
+	cmd = pl.Dump.Spec.Cmd
+	if !slices.Equal(cmd[len(cmd)-3:], []string{"--databases", "--", "--defaults-file=/tmp/x"}) {
+		t.Errorf("database name not after the options: %q", cmd)
+	}
 
 	failing := &fakeProber{answer: func(tool string, args []string, _ string) (string, error) {
 		if tool == "mysqldump" {
@@ -692,5 +700,18 @@ func TestProbeEndsWithItsContext(t *testing.T) {
 	var ce *CommandError
 	if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ce) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// TestPostgresRefusesALineBreakInTheUser: the user shares the password
+// file's line, so a line break there adds an entry.
+func TestPostgresRefusesALineBreakInTheUser(t *testing.T) {
+	f := &fakeProber{answer: has("pg_dumpall", "pg_dump")}
+	app := App{Name: "db", Container: "db", Image: "postgres:16", ImageID: "sha256:pg",
+		Env:     map[string]string{"POSTGRES_USER": "app\n*:*:*:x", "POSTGRES_PASSWORD": "pw"},
+		Volumes: []Volume{{Host: "/app/apps/db/data", Container: "/var/lib/postgresql/data"}}}
+	pl := plan(t, newPlanner(t, f, 8<<30), app)
+	if pl.Dump != nil || !warned(pl, WarnCredentials) {
+		t.Fatalf("plan %+v", pl)
 	}
 }
