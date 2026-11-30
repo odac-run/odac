@@ -134,14 +134,22 @@ func (m *Manager) Rollback(p RollbackPayload) (out RollbackResult) {
 		return rollbackFailure(ImageBusy, false, "App %s is already being processed.", name)
 	}
 	defer m.unlockProcessing(idNum)
+	var pending bool
+	image, build := current, recorded
 	m.cfg.View(func() {
 		if app := m.getLocked(idNum); app != nil {
 			active = app["active"] == true
 			prevStatus = app["status"]
+			image, _ = app["image"].(string)
+			build, _ = app[buildIDKey].(string)
+			pending = app[imageChangeKey] != nil
 		} else {
 			active = false
 		}
 	})
+	if pending || image != current || build != recorded {
+		return rollbackFailure(ImageBusy, false, "An earlier switch of %s is not settled yet.", name)
+	}
 	if !active {
 		return rollbackFailure(ImageInvalid, false, "App %s is stopped. Start it before rolling it back.", name)
 	}

@@ -552,6 +552,17 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 		return res(false, __("App %s is already being processed.", name))
 	}
 	defer m.unlockProcessing(idNum)
+	// A marker no operation holds is a switch a restart cut short: until
+	// recoverImageChange has run, a deploy's container would be removed by it.
+	var pending bool
+	m.cfg.View(func() {
+		if app := m.getLocked(idNum); app != nil {
+			pending = app[imageChangeKey] != nil
+		}
+	})
+	if pending {
+		return res(false, __("App %s is already being processed.", name))
+	}
 
 	// The override is the caller's standing choice, not this build's
 	// outcome, so it is stored before the build and stays when it fails.
