@@ -867,3 +867,39 @@ func TestRestoreInPlaceRefusesAnotherImageMajor(t *testing.T) {
 		t.Fatalf("restore: %+v", res)
 	}
 }
+
+// A rollback that stops after putting a volume back must not leave the
+// journal saying volIn, or the next one deletes the originals.
+func TestRollbackRecordsEachPhaseItLeaves(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	vol := filepath.Join(root, "data")
+	v := &volumeJob{Path: vol, Root: root, Mode: modeReplace, Phase: volIn, Keep: ".odac-keep"}
+	if err := os.MkdirAll(v.keep(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(v.keep(), "original"), []byte("keep me"), 0o600)
+	os.WriteFile(filepath.Join(vol, "restored"), []byte("x"), 0o600)
+	var saved []string
+	save := func() error {
+		saved = append(saved, v.Phase)
+		return nil
+	}
+	if err := v.rollback(save); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 2 || saved[0] != volOut || saved[1] != "" {
+		t.Fatalf("phases saved %q", saved)
+	}
+	// Run again from what the journal holds now.
+	again := &volumeJob{Path: vol, Root: root, Mode: modeReplace, Phase: saved[len(saved)-1], Keep: ".odac-keep"}
+	if err := again.rollback(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(vol, "original")); err != nil || string(b) != "keep me" {
+		t.Fatalf("the original is gone after a second rollback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(vol, "restored")); !os.IsNotExist(err) {
+		t.Fatal("the restored entry stayed")
+	}
+}

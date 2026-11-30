@@ -264,8 +264,10 @@ func (v *volumeJob) moveIn() error {
 }
 
 // rollback puts the volume back as it was before the restore, from
-// whatever phase it reached.
-func (v *volumeJob) rollback() error {
+// whatever phase it reached. save records each phase it leaves behind
+// before the next step: a rollback run again from a stale volIn would
+// delete the originals it had already put back.
+func (v *volumeJob) rollback(save func() error) error {
 	if v.Mode == modeNew {
 		return nil
 	}
@@ -282,8 +284,12 @@ func (v *volumeJob) rollback() error {
 				return err
 			}
 		}
+		v.Phase = volOut
+		if err := save(); err != nil {
+			return err
+		}
 	}
-	if v.Phase == volOut || v.Phase == volIn {
+	if v.Phase == volOut {
 		names, err := entries(v.keep())
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -292,6 +298,10 @@ func (v *volumeJob) rollback() error {
 			if err := os.Rename(filepath.Join(v.keep(), n), filepath.Join(v.Path, n)); err != nil {
 				return err
 			}
+		}
+		v.Phase = ""
+		if err := save(); err != nil {
+			return err
 		}
 	}
 	if v.Keep != "" {

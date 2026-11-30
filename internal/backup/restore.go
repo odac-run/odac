@@ -1777,10 +1777,11 @@ func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 			h.Stop()
 		}
 	}
+	save := func() error { return writeJSON(journalFile(m.cfg.BaseDir), j) }
 	var first error
 	for i := len(j.Volumes) - 1; i >= 0; i-- {
 		v := j.Volumes[i]
-		if err := v.rollback(); err != nil && first == nil {
+		if err := v.rollback(save); err != nil && first == nil {
 			first = fmt.Errorf("put back %s: %w", v.Path, err)
 		}
 	}
