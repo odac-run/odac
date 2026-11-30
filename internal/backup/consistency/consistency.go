@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -116,6 +117,9 @@ type Dir struct {
 	Name string
 	// Path is the directory as this server sees it.
 	Path string
+	// Root is the volume Path lies below when the app's container can
+	// replace what is between them, empty when Path is the volume itself.
+	Root string
 	// Container is where the app sees it, which is where a restore puts it.
 	Container   string
 	Consistency string
@@ -344,6 +348,33 @@ func dataVolumes(in []Volume) []Volume {
 func within(p, root string) bool {
 	p, root = path.Clean(p), path.Clean(root)
 	return p == root || root == "/" || strings.HasPrefix(p, root+"/")
+}
+
+// linkFree refuses a symlink between root and p, both host paths; a part
+// that does not exist yet is no symlink.
+func linkFree(root, p string) error {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("consistency: %s is not below %s", p, root)
+	}
+	cur := root
+	for _, name := range strings.Split(rel, string(filepath.Separator)) {
+		if name == "." {
+			continue
+		}
+		cur = filepath.Join(cur, name)
+		st, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("consistency: %s is a symlink", cur)
+		}
+	}
+	return nil
 }
 
 func underAny(p string, roots []string) bool {

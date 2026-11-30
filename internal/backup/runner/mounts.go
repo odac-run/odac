@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"odac/internal/backup/proto"
 	"odac/internal/docker"
@@ -127,8 +128,23 @@ func helperSpec(inv Invocation) (*proto.Request, docker.HelperSpec, error) {
 				return nil, spec, err
 			}
 			target := helperSources + "/" + strconv.Itoa(i)
-			spec.Mounts = append(spec.Mounts, docker.HelperMount{Source: it.Dir, Target: target, ReadOnly: true})
-			it.Dir = target
+			source, sub := it.Dir, ""
+			// The copy above dropped Root, which is never sent.
+			if root := inv.Request.Backup.Items[i].Root; root != "" {
+				// A source below a volume the container writes: the
+				// volume is mounted, so the path below it is resolved in
+				// the helper and a symlink there cannot reach the host.
+				if err := absolute("source root", root); err != nil {
+					return nil, spec, err
+				}
+				rel, err := filepath.Rel(root, it.Dir)
+				if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					return nil, spec, fmt.Errorf("runner: source %q is not below %q", it.Dir, root)
+				}
+				source, sub = root, filepath.ToSlash(rel)
+			}
+			spec.Mounts = append(spec.Mounts, docker.HelperMount{Source: source, Target: target, ReadOnly: true})
+			it.Dir = path.Join(target, sub)
 		}
 	case req.Restore != nil && req.Restore.Dir != "":
 		spec.Caps = restoreCaps

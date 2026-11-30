@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -504,12 +506,12 @@ func TestClickHouse(t *testing.T) {
 	hidesSecret(t, pl.Dump.Spec, "a<b&c")
 	var dirs []string
 	for _, d := range pl.Dirs {
-		dirs = append(dirs, d.Name+"="+d.Path+"/"+d.Consistency)
+		dirs = append(dirs, d.Name+"="+d.Path+"/"+d.Consistency+"@"+d.Root)
 	}
 	want := []string{
-		"clickhouse-parts=/app/apps/ch/data/shadow/odac_run_1/" + Consistent,
-		"clickhouse-access=/app/apps/ch/data/access/" + Live,
-		"files-etc-clickhouse-server-config.d=/app/apps/ch/conf/" + Live,
+		"clickhouse-parts=/app/apps/ch/data/shadow/odac_run_1/" + Consistent + "@/app/apps/ch/data",
+		"clickhouse-access=/app/apps/ch/data/access/" + Live + "@/app/apps/ch/data",
+		"files-etc-clickhouse-server-config.d=/app/apps/ch/conf/" + Live + "@",
 	}
 	if !slices.Equal(dirs, want) {
 		t.Errorf("dirs %q\nwant %q", dirs, want)
@@ -651,5 +653,22 @@ func TestFilesPlanReadsEveryVolume(t *testing.T) {
 	}}, CrashConsistent)
 	if plan.Dump != nil || len(plan.Dirs) != 1 || plan.Dirs[0].Consistency != CrashConsistent || plan.Dirs[0].Name != dirName("/var/lib/postgresql/data") {
 		t.Fatalf("plan %+v", plan)
+	}
+}
+
+func TestLinkFreeRefusesASymlinkBelowTheRoot(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "shadow")); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkFree(root, filepath.Join(root, "shadow", "odac_r1")); err == nil {
+		t.Error("a symlinked shadow directory passed")
+	}
+	if err := linkFree(root, filepath.Join(root, "access", "x")); err != nil {
+		t.Errorf("a missing directory: %v", err)
+	}
+	if err := linkFree(root, filepath.Dir(root)); err == nil {
+		t.Error("a path above the root passed")
 	}
 }

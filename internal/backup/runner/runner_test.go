@@ -186,6 +186,26 @@ func TestHelperSpecMapsPaths(t *testing.T) {
 	}
 }
 
+func TestHelperSpecMountsTheVolumeOfASourceBelowIt(t *testing.T) {
+	inv := Invocation{Request: backupRequest(), Target: &Target{Root: "/mnt/disk"}}
+	inv.Request.Backup.Items[1].Dir = "/app/.odac/apps/ch/data/shadow/odac_r1"
+	inv.Request.Backup.Items[1].Root = "/app/.odac/apps/ch/data"
+	req, spec, err := helperSpec(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Backup.Items[1].Dir != "/backup/src/1/shadow/odac_r1" {
+		t.Errorf("dir %q", req.Backup.Items[1].Dir)
+	}
+	if m := spec.Mounts[len(spec.Mounts)-1]; m.Source != "/app/.odac/apps/ch/data" || m.Target != "/backup/src/1" || !m.ReadOnly {
+		t.Errorf("mount %+v", m)
+	}
+	inv.Request.Backup.Items[1].Root = "/app/.odac/apps/other"
+	if _, _, err := helperSpec(inv); err == nil {
+		t.Error("a source outside its root was mounted")
+	}
+}
+
 func TestHelperSpecVariants(t *testing.T) {
 	share := backupRequest()
 	_, spec, err := helperSpec(Invocation{Request: share, Target: &Target{Share: &docker.Share{Type: "nfs", Addr: "nas", Path: "/x"}}})

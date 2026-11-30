@@ -167,6 +167,10 @@ type Item struct {
 	Consistency string `json:"consistency"`
 	// Dir is a directory mounted into the helper.
 	Dir string `json:"dir,omitempty"`
+	// Root is the volume Dir lies below when a container can replace what
+	// is between them. The runner mounts Root instead, so a symlink there
+	// resolves inside the helper, never on the host. It is never sent.
+	Root string `json:"-"`
 	// Stream is the file name the stdin stream is stored under.
 	Stream string `json:"stream,omitempty"`
 }

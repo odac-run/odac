@@ -136,7 +136,7 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 
 	freezeName := "odac_" + chNameChars.Replace(run)
 	var defaultPath string
-	var shadows []string
+	var shadows [][2]string
 	var dirs []Dir
 	covered := append([]string{}, clickhouseRoots...)
 	for _, d := range disks {
@@ -157,15 +157,15 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 		if d.Name != "default" {
 			name += "-" + shortHash(d.Name)
 		}
-		dirs = append(dirs, Dir{Name: name, Path: shadow, Container: path.Join(d.Path, "shadow"), Consistency: Consistent, Prepared: true})
-		shadows = append(shadows, shadow)
+		dirs = append(dirs, Dir{Name: name, Path: shadow, Root: vol.Host, Container: path.Join(d.Path, "shadow"), Consistency: Consistent, Prepared: true})
+		shadows = append(shadows, [2]string{vol.Host, shadow})
 	}
 	if defaultPath == "" {
 		plan.warn(WarnProbe, "ClickHouse reported no default disk")
 		return nil, nil
 	}
-	if access, _, ok := hostPath(vols, path.Join(defaultPath, "access")); ok {
-		dirs = append(dirs, Dir{Name: "clickhouse-access", Path: access, Container: path.Join(defaultPath, "access"), Consistency: Live})
+	if access, vol, ok := hostPath(vols, path.Join(defaultPath, "access")); ok {
+		dirs = append(dirs, Dir{Name: "clickhouse-access", Path: access, Root: vol.Host, Container: path.Join(defaultPath, "access"), Consistency: Live})
 	}
 
 	var script, freeze, unfreeze strings.Builder
@@ -211,7 +211,13 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 		}, func(ctx context.Context) error {
 			_, err := p.cfg.Prober.Run(ctx, u.spec(app))
 			for _, s := range shadows {
-				if rerr := p.cfg.RemoveAll(s); rerr != nil && err == nil {
+				// The container writes the volume: a symlink on the way
+				// would point the removal at the host.
+				rerr := linkFree(s[0], s[1])
+				if rerr == nil {
+					rerr = p.cfg.RemoveAll(s[1])
+				}
+				if rerr != nil && err == nil {
 					err = rerr
 				}
 			}
