@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -91,6 +92,7 @@ type fakeDocker struct {
 	removed    []string
 	logs       map[string]string
 	swept      bool
+	startErr   error
 }
 
 func (d *fakeDocker) SelfImage() (string, error) { return "sha256:self", nil }
@@ -98,6 +100,9 @@ func (d *fakeDocker) StartHelper(_ context.Context, spec docker.HelperSpec) (Pro
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.specs = append(d.specs, spec)
+	if d.startErr != nil {
+		return nil, d.startErr
+	}
 	return d.proc, nil
 }
 func (d *fakeDocker) StartDump(_ context.Context, spec docker.DumpSpec) (io.ReadCloser, error) {
@@ -575,5 +580,18 @@ func TestRunReadsASource(t *testing.T) {
 	_, err = newRunner(t, d).Run(context.Background(), Invocation{Request: backupRequest(), Dump: &docker.DumpSpec{}, Source: func(context.Context) (io.ReadCloser, error) { return src, nil }})
 	if err == nil {
 		t.Fatal("a dump and a source together were accepted")
+	}
+}
+
+func TestRunMasksSecretsInItsErrors(t *testing.T) {
+	cause := errors.New("mount failed")
+	d := &fakeDocker{startErr: fmt.Errorf("data: username=u,password=sm6-pass: %w", cause)}
+	r := newRunner(t, d)
+	share := &docker.Share{Type: "cifs", Addr: "nas", Path: "b", Username: "u", Password: "sm6-pass"}
+	req := backupRequest()
+	req.Backup.Items = req.Backup.Items[1:]
+	_, err := r.Run(context.Background(), Invocation{Request: req, Target: &Target{Share: share}})
+	if err == nil || strings.Contains(err.Error(), "sm6-pass") || !errors.Is(err, cause) {
+		t.Fatalf("error %v", err)
 	}
 }
