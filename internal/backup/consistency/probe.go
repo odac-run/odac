@@ -62,7 +62,16 @@ func (p *dumpProber) Run(ctx context.Context, spec docker.DumpSpec) ([]byte, err
 		return nil, err
 	}
 	defer rc.Close()
+	// The stream does not follow ctx once it is attached: only closing it
+	// ends a read of a command that hangs.
+	stop := context.AfterFunc(ctx, func() { rc.Close() })
+	defer stop()
 	out, err := io.ReadAll(io.LimitReader(rc, probeOutput+1))
+	if ctx.Err() != nil {
+		// A probe cut short says nothing about the database, so it is no
+		// reason to read its data as files.
+		return nil, ctx.Err()
+	}
 	if err != nil {
 		if toolMissing(err) {
 			return nil, fmt.Errorf("%w: %s", ErrToolMissing, spec.Cmd[0])

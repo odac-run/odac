@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"odac/internal/docker"
 )
@@ -670,5 +672,25 @@ func TestLinkFreeRefusesASymlinkBelowTheRoot(t *testing.T) {
 	}
 	if err := linkFree(root, filepath.Dir(root)); err == nil {
 		t.Error("a path above the root passed")
+	}
+}
+
+type hangingDumper struct{}
+
+func (hangingDumper) StartDump(context.Context, docker.DumpSpec) (io.ReadCloser, error) {
+	r, _ := io.Pipe()
+	return r, nil
+}
+
+// A probe whose command hangs ends at its context, as the context's
+// error rather than a database warning.
+func TestProbeEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := NewProber(hangingDumper{}, docker.Limits{}).Run(ctx, docker.DumpSpec{Cmd: []string{"x"}})
+	var ce *CommandError
+	if !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ce) {
+		t.Fatalf("err %v", err)
 	}
 }
