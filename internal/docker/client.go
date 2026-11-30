@@ -186,6 +186,10 @@ type Client struct {
 	// logsRoot feeds the builder's self-created loggers (<base>/logs).
 	logsRoot string
 
+	// netMu makes ensureNetwork's look and create one step, so two
+	// starts never both create a network of one name.
+	netMu sync.Mutex
+
 	mu           sync.Mutex
 	activeBuilds map[string]bool
 	buildLoggers map[string]*applog.Logger

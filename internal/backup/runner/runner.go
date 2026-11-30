@@ -251,6 +251,9 @@ func (r *Runner) run(ctx context.Context, inv Invocation) (*proto.Result, error)
 
 	req, p, err := r.start(runCtx, inv)
 	if err != nil {
+		if r.isReleased() && ctx.Err() == nil {
+			return nil, ErrReleased
+		}
 		return nil, err
 	}
 

@@ -538,7 +538,8 @@ func (c *Client) StartDump(ctx context.Context, spec DumpSpec) (*Dump, error) {
 // stdin; a failed one kills the container, which then exits non-zero.
 func (d *Dump) feed() {
 	defer close(d.fed)
-	_, err := io.Copy(d.hj.Conn, d.input)
+	in := &readSide{r: d.input}
+	_, err := io.Copy(d.hj.Conn, in)
 	if err == nil {
 		err = d.hj.CloseWrite()
 		if err == nil {
@@ -547,6 +548,7 @@ func (d *Dump) feed() {
 	}
 	d.mu.Lock()
 	d.inputErr = err
+	d.inputRead = in.err != nil
 	d.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
@@ -741,6 +743,23 @@ type Dump struct {
 	fed      chan struct{}
 	mu       sync.Mutex
 	inputErr error
+	// inputRead is an inputErr of the stream itself, not of a tool that
+	// stopped reading it.
+	inputRead bool
+}
+
+// readSide tells a copy's read errors from its write errors.
+type readSide struct {
+	r   io.Reader
+	err error
+}
+
+func (s *readSide) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && err != io.EOF {
+		s.err = err
+	}
+	return n, err
 }
 
 func (d *Dump) Read(p []byte) (int, error) {
@@ -761,16 +780,23 @@ func (d *Dump) finish() error {
 	if err != nil {
 		return fmt.Errorf("dump: wait: %w", err)
 	}
+	failed := st.Code != 0 || st.OOMKilled
 	if d.fed != nil {
-		<-d.fed
+		// A tool that exited non-zero stopped reading, and the broken pipe
+		// that left the copy says nothing: its exit and stderr are the
+		// cause, unless the stream itself failed and the kill came from
+		// feed. Close waits for the copy then.
+		if !failed {
+			<-d.fed
+		}
 		d.mu.Lock()
-		ierr := d.inputErr
+		ierr, read := d.inputErr, d.inputRead
 		d.mu.Unlock()
-		if ierr != nil {
+		if ierr != nil && (read || !failed) {
 			return fmt.Errorf("load: the stream failed: %w", ierr)
 		}
 	}
-	if st.Code != 0 || st.OOMKilled {
+	if failed {
 		msg := strings.TrimSpace(d.Stderr())
 		if msg == "" {
 			return fmt.Errorf("dump %s", st)
@@ -836,7 +862,19 @@ func (c *Client) FollowHelper(ctx context.Context, id string) (io.ReadCloser, er
 		rc.Close()
 		pw.CloseWithError(err)
 	}()
-	return pr, nil
+	return followed{pr, rc}, nil
+}
+
+// followed closes the log stream with the pipe, so a caller that stops
+// early does not leave the copy waiting on a helper that writes nothing.
+type followed struct {
+	*io.PipeReader
+	logs io.Closer
+}
+
+func (f followed) Close() error {
+	f.logs.Close()
+	return f.PipeReader.Close()
 }
 
 // WaitBackupContainer waits for a container found by BackupContainers.

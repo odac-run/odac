@@ -595,3 +595,29 @@ func TestRunMasksSecretsInItsErrors(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 }
+
+// TestRunReleasedDuringItsStartIsHandedOver: the release cancels the
+// start, and that cancel is a handover, not a failed run.
+func TestRunReleasedDuringItsStartIsHandedOver(t *testing.T) {
+	d := &releasingDocker{fakeDocker: &fakeDocker{}}
+	r := newRunner(t, d.fakeDocker)
+	r.cfg.Docker = d
+	d.release = r.Release
+	req := backupRequest()
+	req.Backup.Items = req.Backup.Items[1:]
+	if _, err := r.Run(context.Background(), Invocation{Request: req}); !errors.Is(err, ErrReleased) {
+		t.Fatalf("Run = %v, want ErrReleased", err)
+	}
+}
+
+// releasingDocker releases the runner while a helper starts.
+type releasingDocker struct {
+	*fakeDocker
+	release func()
+}
+
+func (d *releasingDocker) StartHelper(ctx context.Context, spec docker.HelperSpec) (Process, error) {
+	d.release()
+	<-ctx.Done()
+	return nil, ctx.Err()
+}

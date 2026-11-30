@@ -51,27 +51,39 @@ func newDumpStream(bytesPerSec int64, idle time.Duration, start func() (io.ReadC
 	}
 }
 
+// source starts the stream on the first call. The start (a container
+// start) runs outside the lock, so Close never waits on it; a stream that
+// started after Close is closed at once. Only one Read runs at a time.
 func (d *dumpStream) source() (io.ReadCloser, error) {
+	d.mu.Lock()
+	if d.closed || d.rc != nil {
+		rc, closed := d.rc, d.closed
+		d.mu.Unlock()
+		if closed {
+			return nil, io.ErrClosedPipe
+		}
+		return rc, nil
+	}
+	d.mu.Unlock()
+	rc, err := d.start()
+	if err != nil {
+		return nil, err
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
+		rc.Close()
 		return nil, io.ErrClosedPipe
 	}
-	if d.rc == nil {
-		rc, err := d.start()
-		if err != nil {
-			return nil, err
-		}
-		d.rc = rc
-		if d.idle > 0 {
-			d.watch = time.AfterFunc(time.Hour, func() {
-				d.stalled.Store(true)
-				rc.Close()
-			})
-			d.watch.Stop()
-		}
+	d.rc = rc
+	if d.idle > 0 {
+		d.watch = time.AfterFunc(time.Hour, func() {
+			d.stalled.Store(true)
+			rc.Close()
+		})
+		d.watch.Stop()
 	}
-	return d.rc, nil
+	return rc, nil
 }
 
 func (d *dumpStream) Read(p []byte) (int, error) {
@@ -82,9 +94,17 @@ func (d *dumpStream) Read(p []byte) (int, error) {
 	if len(p) > dumpBurst {
 		p = p[:dumpBurst]
 	}
+	// Armed under the lock Close takes, so a Read racing Close never
+	// re-arms a watch Close has stopped.
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
 	if d.watch != nil {
 		d.watch.Reset(d.idle)
 	}
+	d.mu.Unlock()
 	n, err := rc.Read(p)
 	if d.watch != nil {
 		d.watch.Stop()
@@ -104,17 +124,17 @@ func (d *dumpStream) Read(p []byte) (int, error) {
 // and concurrently with Read, which it unblocks.
 func (d *dumpStream) Close() error {
 	d.mu.Lock()
-	rc, watch := d.rc, d.watch
+	rc := d.rc
 	already := d.closed
 	d.closed = true
+	if d.watch != nil {
+		d.watch.Stop()
+	}
 	d.mu.Unlock()
 	if already {
 		return nil
 	}
 	d.stop()
-	if watch != nil {
-		watch.Stop()
-	}
 	if rc != nil {
 		return rc.Close()
 	}

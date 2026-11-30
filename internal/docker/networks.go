@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/docker/api/types/network"
 )
 
@@ -115,6 +116,8 @@ func networkSpec(name string) network.CreateOptions {
 // taken as-is because its options cannot be changed, so one of ODAC's own
 // names created by hand without its property is reported, not trusted.
 func (c *Client) ensureNetwork(ctx context.Context, name string) error {
+	c.netMu.Lock()
+	defer c.netMu.Unlock()
 	networks, err := c.api.NetworkList(ctx, network.ListOptions{})
 	if err != nil {
 		c.log.Error("Failed to ensure network %s: %s", name, err.Error())
@@ -135,6 +138,10 @@ func (c *Client) ensureNetwork(ctx context.Context, name string) error {
 	}
 	c.log.Log("Creating network %s (internal=%v)...", name, want.Internal)
 	if _, err := c.api.NetworkCreate(ctx, name, want); err != nil {
+		// Another process (the server beside this one in an update) made it.
+		if cerrdefs.IsConflict(err) {
+			return nil
+		}
 		c.log.Error("Failed to ensure network %s: %s", name, err.Error())
 		return err
 	}
