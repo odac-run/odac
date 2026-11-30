@@ -32,7 +32,9 @@ func newEdgeFront(t *testing.T, upstream http.HandlerFunc) (*Proxy, *httptest.Se
 	t.Helper()
 	p, _ := newAltSvcProxy(t, upstream)
 	p.SetHTTP3Available(true)
-	front := httptest.NewTLSServer(p)
+	front := httptest.NewUnstartedServer(p)
+	front.EnableHTTP2 = true
+	front.StartTLS()
 	t.Cleanup(front.Close)
 	return p, front
 }
