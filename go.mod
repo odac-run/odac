@@ -20,6 +20,7 @@ require (
 	github.com/miekg/dns v1.1.62
 	github.com/moby/docker-image-spec v1.3.1
 	github.com/opencontainers/image-spec v1.1.1
+	github.com/oschwald/maxminddb-golang/v2 v2.6.0
 	github.com/quic-go/quic-go v0.60.0
 	github.com/studio-b12/gowebdav v0.12.0
 	golang.org/x/crypto v0.57.0
