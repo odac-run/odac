@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oschwald/maxminddb-golang/v2"
+
 	"odac/internal/proxy/analytics"
 )
 
@@ -226,5 +228,22 @@ func TestVerify(t *testing.T) {
 	}
 	if Verify(filepath.Join(dir, "missing.mmdb")) == nil {
 		t.Fatal("Verify accepted a missing file")
+	}
+}
+
+func TestVerifyRecoversAReaderPanic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "city.mmdb")
+	writeDB(t, path, istanbul(t))
+	orig := openDB
+	openDB = func(string, ...maxminddb.ReaderOption) (*maxminddb.Reader, error) { panic("corrupt tree") }
+	t.Cleanup(func() { openDB = orig })
+	if err := Verify(path); err == nil {
+		t.Fatal("a panicking reader verified")
+	}
+	r := New(nil)
+	r.SetPath(path)
+	r.check() // must not crash the proxy's watcher
+	if r.Locate(netip.MustParseAddr("198.51.100.9")) != (analytics.Geo{}) {
+		t.Fatal("located through a database that failed to open")
 	}
 }

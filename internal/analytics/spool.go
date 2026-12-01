@@ -433,8 +433,10 @@ func (s *Spool) Due(max int) ([]SpoolItem, error) {
 	defer unlock()
 
 	now := s.now()
+	entries := s.expire(s.scan())
+	s.forgetGone(entries)
 	var out []SpoolItem
-	for _, e := range s.expire(s.scan()) {
+	for _, e := range entries {
 		if len(out) >= max {
 			break
 		}
@@ -464,6 +466,24 @@ func (s *Spool) Due(max int) ([]SpoolItem, error) {
 		out = append(out, SpoolItem{ID: e.id, Body: body})
 	}
 	return out, nil
+}
+
+// forgetGone drops the send times of batches no longer on disk: the other server of an
+// update overlap can ack or evict a batch this one sent, and the map must not outgrow the
+// spool. Caller holds the lock.
+func (s *Spool) forgetGone(entries []spoolEntry) {
+	if len(s.sent) == 0 {
+		return
+	}
+	present := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		present[e.id] = struct{}{}
+	}
+	for id := range s.sent {
+		if _, ok := present[id]; !ok {
+			delete(s.sent, id)
+		}
+	}
 }
 
 // MarkSent records that a batch went out, which starts its ack timer.

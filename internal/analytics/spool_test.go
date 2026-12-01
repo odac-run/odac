@@ -153,6 +153,25 @@ func TestSpoolResendsUnackedAfterFiveMinutes(t *testing.T) {
 	}
 }
 
+func TestSpoolForgetsBatchesAnotherServerRemoved(t *testing.T) {
+	c := newTestClock()
+	dir := t.TempDir()
+	a := NewSpool(dir, SpoolOptions{Now: c.Now})
+	b := NewSpool(dir, SpoolOptions{Now: c.Now}) // the other server of an update overlap
+	a.Write(rawOf("a.test", 0, 3, 0))
+	items, _ := a.Due(BatchesPerTick)
+	a.MarkSent(items[0].ID)
+	if n, err := b.Ack([]string{items[0].ID}); n != 1 || err != nil {
+		t.Fatalf("ack by the other server: %d, %v", n, err)
+	}
+	a.Due(BatchesPerTick)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.sent) != 0 {
+		t.Fatalf("send times kept for removed batches: %v", a.sent)
+	}
+}
+
 func TestSpoolSendsOldestFourPerTick(t *testing.T) {
 	c := newTestClock()
 	dir := t.TempDir()

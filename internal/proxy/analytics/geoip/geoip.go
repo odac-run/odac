@@ -7,6 +7,7 @@ package geoip
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -221,10 +222,23 @@ func Verify(path string) error {
 	return db.Close()
 }
 
+// openDB is maxminddb.Open, a variable only so a test can make it panic.
+var openDB = maxminddb.Open
+
 // open maps the file and walks it whole once: a lookup on a malformed file could read
-// garbage, and verifying here costs one pass off the request path.
-func open(path string) (*maxminddb.Reader, error) {
-	db, err := maxminddb.Open(path)
+// garbage, and verifying here costs one pass off the request path. A panic in the reader
+// becomes an error: the file stays in place, so a crash here would repeat on every
+// respawn of the proxy, and on every GeoIP retry of odac-server, which verifies with it.
+func open(path string) (db *maxminddb.Reader, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if db != nil {
+				db.Close()
+			}
+			db, err = nil, fmt.Errorf("database reader failed: %v", r)
+		}
+	}()
+	db, err = openDB(path)
 	if err != nil {
 		return nil, err
 	}
