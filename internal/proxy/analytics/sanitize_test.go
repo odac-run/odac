@@ -1,0 +1,246 @@
+package analytics
+
+import (
+	"strings"
+	"testing"
+	"unicode"
+	"unicode/utf8"
+)
+
+func TestSanitizePath(t *testing.T) {
+	long := "/" + strings.Repeat("a", 600)
+	// 511 ASCII bytes then a 3 byte rune: the rune would cross the limit.
+	straddle := "/" + strings.Repeat("a", 510) + "€"
+	cases := []struct {
+		name, in, want string
+	}{
+		{"plain", "/blog/x", "/blog/x"},
+		{"empty", "", "/"},
+		{"only controls", "\x00\x1f\x7f", "/"},
+		{"controls removed", "/a\r\nb\tc\x00d\u0085e", "/abcde"},
+		{"unicode kept", "/café/日本", "/café/日本"},
+		{"space kept", "/a b", "/a b"},
+		{"literal percent not decoded again", "/a%41", "/a%41"},
+		{"invalid utf-8 run replaced once", "/a\xff\xfe\xfdb", "/a\uFFFDb"},
+		{"truncated", long, long[:MaxPathBytes]},
+		{"truncated on a rune boundary", straddle, straddle[:511]},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizePath(tc.in); got != tc.want {
+				t.Fatalf("SanitizePath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanitizePathDoesNotAllocateForCleanPaths(t *testing.T) {
+	path := "/blog/2026/12/http-analytics"
+	if n := testing.AllocsPerRun(100, func() { _ = SanitizePath(path) }); n != 0 {
+		t.Fatalf("%v allocations for a clean path", n)
+	}
+}
+
+func TestParseUTM(t *testing.T) {
+	cases := []struct {
+		name, in string
+		want     UTM
+	}{
+		{"empty", "", UTM{}},
+		{"all five", "utm_source=news&utm_medium=email&utm_campaign=launch&utm_term=go&utm_content=hero",
+			UTM{"news", "email", "launch", "go", "hero"}},
+		{"everything else dropped", "email=a%40b.c&token=secret&utm_source=x&session=1", UTM{Source: "x"}},
+		{"unescaped", "utm_campaign=black+friday%202026", UTM{Campaign: "black friday 2026"}},
+		{"encoded key", "utm%5Fsource=hn", UTM{Source: "hn"}},
+		{"first non-empty wins", "utm_source=&utm_source=a&utm_source=b", UTM{Source: "a"}},
+		{"ref stands in", "ref=producthunt", UTM{Source: "producthunt"}},
+		{"source stands in", "source=twitter", UTM{Source: "twitter"}},
+		{"ref beats source", "source=twitter&ref=hn", UTM{Source: "hn"}},
+		{"utm_source beats ref", "ref=hn&utm_source=news", UTM{Source: "news"}},
+		{"keys are exact", "UTM_SOURCE=x&utm_sourcex=y&xutm_source=z", UTM{}},
+		{"bad escape dropped", "utm_source=%zz&utm_medium=ok", UTM{Medium: "ok"}},
+		{"no value", "utm_source&utm_medium=", UTM{}},
+		{"semicolon is not a separator", "utm_source=a;utm_medium=b", UTM{Source: "a;utm_medium=b"}},
+		{"controls and spaces trimmed", "utm_source=%20%0Ahi%00%20", UTM{Source: "hi"}},
+		{"long value cut", "utm_term=" + strings.Repeat("x", 300), UTM{Term: strings.Repeat("x", MaxUTMBytes)}},
+		{"invalid utf-8 replaced", "utm_source=%FF%FEa", UTM{Source: "\uFFFDa"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ParseUTM(tc.in); got != tc.want {
+				t.Fatalf("ParseUTM(%q) = %+v, want %+v", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanitizeReferrer(t *testing.T) {
+	cases := []struct {
+		name, referer, want string
+	}{
+		{"host only", "https://news.ycombinator.com/item?id=1", "news.ycombinator.com"},
+		{"lowercased and www stripped", "https://WWW.Google.COM/search?q=x", "google.com"},
+		{"port removed", "http://example.org:8080/a", "example.org"},
+		{"userinfo removed", "https://user:pass@evil.test@example.org/", "example.org"},
+		{"fragment and query", "https://a.test#x", "a.test"},
+		{"backslash ends the host", `https://a.test\b.test/`, "a.test"},
+		{"trailing dot", "https://a.test./", "a.test"},
+		{"app scheme", "android-app://com.google.android.gm/", "com.google.android.gm"},
+		{"ipv4", "http://192.0.2.1:80/", "192.0.2.1"},
+		{"ipv6", "http://[2001:DB8::1]:8080/", "2001:db8::1"},
+		{"ipv6 with zone", "http://[fe80::1%25eth0]/", ""},
+		{"unclosed bracket", "http://[::1/", ""},
+		{"same host", "https://www.mysite.test/other", ""},
+		{"same site key", "https://example.test/", ""},
+		{"relative", "/just/a/path", ""},
+		{"no scheme", "example.org/a", ""},
+		{"empty host", "https:///path", ""},
+		{"bad scheme", "1http://a.test/", ""},
+		{"non ascii host", "https://bücher.test/", ""},
+		{"space in host", "https://a b.test/", ""},
+		{"empty", "", ""},
+		{"too long", "https://" + strings.Repeat("a", 254) + "/", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizeReferrer(tc.referer, "mysite.test", "example.test"); got != tc.want {
+				t.Fatalf("SanitizeReferrer(%q) = %q, want %q", tc.referer, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrimaryLanguage(t *testing.T) {
+	cases := map[string]string{
+		"tr-TR,tr;q=0.9,en-US;q=0.8": "tr",
+		"EN":                         "en",
+		"en_GB":                      "en",
+		"fil-PH":                     "fil",
+		"  de ; q=1":                 "de",
+		"de;q=0.1, en;q=1":           "de",
+		"*":                          "",
+		"":                           "",
+		"e":                          "",
+		"engl":                       "",
+		"e1":                         "",
+		"zh-Hant-TW":                 "zh",
+		"\xff\xfe":                   "",
+		"x-klingon":                  "",
+	}
+	for in, want := range cases {
+		if got := PrimaryLanguage(in); got != want {
+			t.Errorf("PrimaryLanguage(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNormalizeHost(t *testing.T) {
+	cases := map[string]string{
+		"Example.COM":      "example.com",
+		"www.example.com":  "example.com",
+		"WWW.a.test:8443":  "a.test",
+		"www.www.a.test":   "www.a.test",
+		"[2001:db8::1]:80": "2001:db8::1",
+		"[2001:db8::1]":    "[2001:db8::1]",
+		"":                 "",
+	}
+	for in, want := range cases {
+		if got := NormalizeHost(in); got != want {
+			t.Errorf("NormalizeHost(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// checkClean is what every stored string must satisfy, whatever came in.
+func checkClean(t *testing.T, label, s string, max int) {
+	t.Helper()
+	if len(s) > max {
+		t.Fatalf("%s: %d bytes, limit %d", label, len(s), max)
+	}
+	if !utf8.ValidString(s) {
+		t.Fatalf("%s: invalid UTF-8 %q", label, s)
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			t.Fatalf("%s: control character %U in %q", label, r, s)
+		}
+	}
+}
+
+func FuzzSanitizePath(f *testing.F) {
+	for _, s := range []string{"", "/", "/a\x00b", "/caf\xc3\xa9", "\xff\xfe", strings.Repeat("€", 200)} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		out := SanitizePath(in)
+		if out == "" {
+			t.Fatal("empty path")
+		}
+		checkClean(t, "path", out, MaxPathBytes)
+	})
+}
+
+func FuzzParseUTM(f *testing.F) {
+	for _, s := range []string{"", "utm_source=a&ref=b", "utm%5Fsource=%FF", "a=%", "&&==&", "source=%00x"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		u := ParseUTM(in)
+		for _, v := range []string{u.Source, u.Medium, u.Campaign, u.Term, u.Content} {
+			checkClean(t, "utm", v, MaxUTMBytes)
+			if v != strings.TrimSpace(v) {
+				t.Fatalf("untrimmed value %q", v)
+			}
+		}
+	})
+}
+
+func FuzzSanitizeReferrer(f *testing.F) {
+	for _, s := range []string{"", "https://a.test/x", "http://[::1]:80/", "a://@:", "x://[", "https://WWW.B.test."} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		out := SanitizeReferrer(in, "self.test", "site.test")
+		if len(out) > maxHostBytes {
+			t.Fatalf("referrer of %d bytes", len(out))
+		}
+		if out == "self.test" || out == "site.test" {
+			t.Fatalf("same-site referrer %q kept", out)
+		}
+		for i := 0; i < len(out); i++ {
+			c := out[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c == ':') {
+				t.Fatalf("referrer %q holds %q", out, c)
+			}
+		}
+	})
+}
+
+func FuzzPrimaryLanguage(f *testing.F) {
+	for _, s := range []string{"", "en-US,en;q=0.9", "\xff", "abc-", ",,,"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		out := PrimaryLanguage(in)
+		if out == "" {
+			return
+		}
+		if len(out) < 2 || len(out) > 3 {
+			t.Fatalf("language %q", out)
+		}
+		for i := 0; i < len(out); i++ {
+			if out[i] < 'a' || out[i] > 'z' {
+				t.Fatalf("language %q", out)
+			}
+		}
+	})
+}
+
+func FuzzNormalizeHost(f *testing.F) {
+	for _, s := range []string{"", "a.test:1", "[::1]", "www.", ":::"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		_ = NormalizeHost(in)
+	})
+}
