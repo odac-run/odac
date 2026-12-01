@@ -40,7 +40,7 @@ func TestWriteBodySectionPartialRange(t *testing.T) {
 			if idx < 0 {
 				t.Fatalf("malformed response: %q", out)
 			}
-			if payload := strings.TrimSuffix(out[idx+3:], " "); payload != tt.want {
+			if payload := out[idx+3:]; payload != tt.want {
 				t.Errorf("payload = %q, want %q", payload, tt.want)
 			}
 		})
