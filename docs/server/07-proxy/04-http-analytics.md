@@ -10,7 +10,7 @@ The proxy looks at each request after it has been answered and keeps only coarse
 
 | Field | What is kept |
 |---|---|
-| Path | The URL path only, cleaned and capped at 512 bytes. The query string is dropped, except the campaign parameters `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content` (and `ref` or `source` as the source) |
+| Path | The URL path only, cleaned and capped at 512 bytes, with secret-looking segments replaced by `:id` (see below). The query string is dropped, except the campaign parameters `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content` (and `ref` or `source` as the source) |
 | Referrer | The referring host only (for example `news.ycombinator.com`), never its path. Empty for links within your own site |
 | Location | Country, region and city, looked up on your server from a local GeoIP database |
 | Language | The primary language of the browser (`en`, `tr`, ...) |
@@ -22,6 +22,14 @@ The proxy looks at each request after it has been answered and keeps only coarse
 **HTTP health.** Per domain and per 1 or 5 minute window: request counts by status code and content type, bytes sent and a response time histogram, for the busiest paths of that window (the rest are summed into one `*` row).
 
 **404 report.** The paths that answered `404`, with the referring host, or `self` when the broken link is on your own site. Requests from bots are left out of this report.
+
+**Secrets in paths.** URLs often carry tokens: webhook endpoints, password reset links, signed downloads. Before a path is kept for any of the reports above, each segment between two `/` that looks like a credential or an opaque id is replaced by `:id`, so `/api/webhook/3f9a...c21e` is stored as `/api/webhook/:id`. A segment is replaced when it is:
+
+- at least 16 hexadecimal digits, dashes allowed (hex tokens, UUIDs, long numeric ids);
+- at least 24 characters of letters, digits, `-` and `_`, mixing letters and digits, unless it reads as a slug: it needs a stretch of 16 or more characters without `-` or `_` that mixes letters and digits, or at least four switches between letters and digits inside such stretches (API keys and random tokens);
+- a JSON Web Token: three parts separated by dots, the first starting with `eyJ`.
+
+Readable paths such as `/blog/2024-annual-report-final`, `/products/abc123` or `/js/jquery.min.js` are kept as they are. ODAC Cloud applies the same rule again when it receives the data.
 
 **Bots.** How many requests known crawlers made, by name and group (search engines, AI crawlers, SEO tools, social previews, monitors). Bots never count as pageviews.
 
