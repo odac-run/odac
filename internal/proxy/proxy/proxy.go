@@ -27,6 +27,8 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"odac/internal/mtls"
+	"odac/internal/netutil"
+	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
 	"odac/internal/proxysig"
 )
@@ -387,8 +389,14 @@ func isWebSocketUpgrade(h http.Header) bool {
 }
 
 func (p *Proxy) resolveDomain(host string) (config.Website, bool) {
+	_, site, ok := p.lookupDomain(host)
+	return site, ok
+}
+
+// lookupDomain is resolveDomain that also names the record it matched. p.mu must be held.
+func (p *Proxy) lookupDomain(host string) (string, config.Website, bool) {
 	if site, ok := p.domains[host]; ok {
-		return site, true
+		return host, site, true
 	}
 
 	parts := strings.Split(host, ".")
@@ -398,14 +406,32 @@ func (p *Proxy) resolveDomain(host string) (config.Website, bool) {
 		// It covers one label, the same reach as its certificate.
 		if i == 1 {
 			if site, ok := p.domains["*."+parent]; ok {
-				return site, true
+				return "*." + parent, site, true
 			}
 		}
 		if site, ok := p.domains[parent]; ok {
-			return site, true
+			return parent, site, true
 		}
 	}
-	return config.Website{}, false
+	return "", config.Website{}, false
+}
+
+// Site names the domain record a host routes to, "" when none does. host must be
+// normalized as ServeHTTP normalizes it (analytics.NormalizeHost). It implements
+// analytics.SiteResolver: analytics attributes a request to the record the proxy
+// routed it by, and resolves it off the request goroutine.
+func (p *Proxy) Site(host string) string {
+	p.mu.RLock()
+	key, _, _ := p.lookupDomain(host)
+	p.mu.RUnlock()
+	return key
+}
+
+// SetCapture makes tunnels connected from now on record their requests in c. The public
+// listeners are wrapped by the caller (Capture.Wrap) instead, around the firewall. Call
+// it before the first UpdateConfig.
+func (p *Proxy) SetCapture(c *analytics.Capture) {
+	p.tunnel.setCapture(c)
 }
 
 // setEdgeHeaders writes the headers that describe this proxy rather than the app, replacing
@@ -671,13 +697,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.reverseProxy.ServeHTTP(w, r)
 }
 
-// isInterimStatus reports a 1xx response that a final status still follows. ReverseProxy
-// forwards the backend's through WriteHeader, so treating one as final would lose the
-// real status. 101 is excluded because it does end the response.
-func isInterimStatus(code int) bool {
-	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
-}
-
 // compressionResponseWriter wraps http.ResponseWriter to handle compression
 type compressionResponseWriter struct {
 	w              http.ResponseWriter
@@ -706,7 +725,7 @@ func (cw *compressionResponseWriter) Header() http.Header {
 }
 
 func (cw *compressionResponseWriter) WriteHeader(code int) {
-	if isInterimStatus(code) {
+	if netutil.IsInterimStatus(code) {
 		cw.w.WriteHeader(code)
 		return
 	}
@@ -1088,7 +1107,7 @@ func (crw *cacheRecordWriter) Header() http.Header {
 }
 
 func (crw *cacheRecordWriter) WriteHeader(code int) {
-	if isInterimStatus(code) {
+	if netutil.IsInterimStatus(code) {
 		crw.w.WriteHeader(code)
 		return
 	}

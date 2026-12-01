@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
 
+	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
 	"odac/internal/proxysig"
 )
@@ -113,12 +114,19 @@ func fakeCloud(t *testing.T) (endpoint string, sessions <-chan *yamux.Session) {
 // it the way the Cloud sends them.
 func tunnelTo(t *testing.T, key string, app http.HandlerFunc) *http.Client {
 	t.Helper()
+	return tunnelVia(t, key, nil, app)
+}
+
+// tunnelVia is tunnelTo with the tunnel's requests recorded in capture.
+func tunnelVia(t *testing.T, key string, capture *analytics.Capture, app http.HandlerFunc) *http.Client {
+	t.Helper()
 	backend := httptest.NewServer(app)
 	t.Cleanup(backend.Close)
 	endpoint, sessions := fakeCloud(t)
 
 	tm := NewTunnelManager()
 	tm.endpoint = endpoint
+	tm.setCapture(capture)
 	t.Cleanup(tm.Stop)
 	tm.UpdateConfig([]config.Tunnel{{
 		Domain: "t.test", Host: "127.0.0.1", Port: backend.Listener.Addr().(*net.TCPAddr).Port, Token: "tok", Key: key,

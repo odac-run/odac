@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"odac/internal/mtls"
+	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
 )
 
@@ -876,6 +877,7 @@ func applyClientAuthHeaders(req *http.Request, state *clientAuthState, now time.
 // dropConnection closes without answering so a scanner learns nothing, falling
 // back to a 404 on protocols that cannot be hijacked.
 func dropConnection(w http.ResponseWriter) {
+	analytics.MarkDropped(w)
 	if hijacker, ok := w.(http.Hijacker); ok {
 		if conn, _, err := hijacker.Hijack(); err == nil {
 			conn.Close()

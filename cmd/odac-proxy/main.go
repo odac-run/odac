@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"odac/internal/netutil"
+	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/api"
 	"odac/internal/proxy/config"
 	"odac/internal/proxy/proxy"
@@ -64,10 +65,17 @@ func main() {
 	prx := proxy.NewProxy()
 	prx.SetSocketRoot(os.Getenv("ODAC_BACKEND_SOCKET_DIR"))
 
-	// Stack middleware: Firewall -> Proxy
+	// Analytics sees every answer, so it wraps the firewall: cache hits, redirects,
+	// firewall refusals and dropped connections never reach ModifyResponse.
+	capture := analytics.NewCapture(analytics.DefaultQueueSize)
+	aggregator := analytics.NewAggregator(capture, analytics.Deps{Sites: prx})
+	aggregator.Start()
+	prx.SetCapture(capture)
+
+	// Stack middleware: Capture -> Firewall -> Proxy
 	// We removed timeoutMiddleware because robust timeout handling is now done
 	// via http.Transport (ResponseHeaderTimeout) and http.Server (IdleTimeout, ReadHeaderTimeout).
-	handler := fw.Check(prx)
+	handler := capture.Wrap(fw.Check(prx))
 
 	// Check for Socket Environment Variable
 	socketPath := os.Getenv("ODAC_SOCKET_PATH")
@@ -284,6 +292,7 @@ func main() {
 
 	// Wait for both shutdowns to complete
 	wg.Wait()
+	aggregator.Stop()
 
 	log.Println("ODAC Proxy stopped.")
 }
