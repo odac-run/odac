@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"odac/internal/analytics"
 	"odac/internal/api"
 	"odac/internal/appmgr"
 	"odac/internal/backup"
@@ -33,6 +34,7 @@ import (
 	"odac/internal/domains"
 	"odac/internal/hub"
 	"odac/internal/logx"
+	"odac/internal/proxy/analytics/geoip"
 	"odac/internal/serverid"
 	"odac/internal/sysinfo"
 	"odac/internal/system"
@@ -92,6 +94,17 @@ func main() {
 	}
 	proxySvc := dataplane.NewProxy(cfg, binDir, containerIPs)
 	mailSvc := dataplane.NewMail(cfg, binDir, dnsSvc)
+
+	// HTTP analytics: drains the proxy into a spool the Hub link empties, and
+	// keeps the proxy's analytics config and GeoIP file. Collection stays off
+	// until the Hub sends analytics.config.
+	analyticsSvc := analytics.New(cfg, proxySvc, analytics.Options{
+		BaseDir:  baseDir,
+		Disabled: analytics.DisabledByEnv(os.Getenv("ODAC_ANALYTICS")),
+		Linked:   func() bool { return hubLinked(cfg) },
+		Verify:   geoip.Verify,
+	})
+	proxySvc.SetAnalytics(analyticsSvc)
 
 	apiSrv := api.NewServer(cfg)
 	apiSrv.Addr = os.Getenv("ODAC_API_ADDR") // test/smoke override only, like the CLI's
@@ -164,13 +177,14 @@ func main() {
 		hubURL = hub.DefaultURL
 	}
 	hubDeps := hub.Deps{
-		DNS:      dnsSvc,
-		Domain:   domainSvc,
-		MTLS:     mtlsSvc,
-		Proxy:    proxySvc,
-		Mail:     mailSvc,
-		SysInfo:  sysInfo.Get,
-		SysStats: sysInfo.Stats,
+		DNS:       dnsSvc,
+		Domain:    domainSvc,
+		MTLS:      mtlsSvc,
+		Proxy:     proxySvc,
+		Mail:      mailSvc,
+		Analytics: analyticsSvc,
+		SysInfo:   sysInfo.Get,
+		SysStats:  sysInfo.Stats,
 		SysUpdate: func() (any, error) {
 			r, err := upd.Start()
 			if err != nil {
@@ -239,6 +253,12 @@ func main() {
 		registerBackupActions(apiSrv, backupSvc, hubSvc)
 	}
 
+	// Before Init: in update mode Init blocks until the handover completes, and
+	// the new proxy is serving (and buffering) long before that. It runs for the
+	// life of the process; the proxy outlives a restart and the next server
+	// drains it, while a proxy that stops is drained by its own Stop.
+	analyticsSvc.Start()
+
 	if err := sys.Init(); err != nil {
 		log.Error("System initialization failed:", err.Error())
 		os.Exit(1)
@@ -248,6 +268,17 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
 	os.Exit(awaitShutdown(log, sig, hubSvc.Stop, hubStopTimeout))
+}
+
+// hubLinked reports whether the server holds Hub credentials, so analytics
+// knows whether anyone will ever take what it collects.
+func hubLinked(cfg *config.Store) bool {
+	linked := false
+	cfg.View(func() {
+		token, _ := cfg.Map("hub")["token"].(string)
+		linked = token != ""
+	})
+	return linked
 }
 
 // hubStopTimeout bounds the Hub's close handshake on shutdown; it must stay

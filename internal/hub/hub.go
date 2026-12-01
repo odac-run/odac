@@ -136,6 +136,18 @@ type ProxyService interface {
 	SetTunnels(tunnels []dataplane.Tunnel) int
 }
 
+// AnalyticsService is the slice of internal/analytics the command table calls
+// (ANALYTICS_PLAN.md §9.5 to §9.7).
+type AnalyticsService interface {
+	// Configure applies analytics.config.
+	Configure(payload any) api.Result
+	// SendBatches hands up to four spooled batches to send, which reports
+	// whether the link took each message.
+	SendBatches(send func(id, body string) bool)
+	// Ack deletes the batches analytics.ack names.
+	Ack(payload any) api.Result
+}
+
 // MailService is the slice of dataplane.Mail the command table calls.
 // Send is left out: mail sending stays on the local API.
 type MailService interface {
@@ -174,6 +186,7 @@ type Deps struct {
 	Proxy     ProxyService
 	Mail      MailService
 	Container ContainerService
+	Analytics AnalyticsService
 	SysInfo   func() jscanon.Obj
 	SysStats  func() jscanon.Obj
 	SysUpdate func() (any, error)
@@ -529,10 +542,16 @@ func (h *Hub) sendCommandResponse(requestID any, r cmdResult) {
 
 // sendSignedMessage ports #sendSignedMessage: canonical JSON + HMAC.
 func (h *Hub) sendSignedMessage(msgType string, data any) {
+	h.sendSigned(msgType, data)
+}
+
+// sendSigned is sendSignedMessage for a caller that must know whether the
+// link took the message.
+func (h *Hub) sendSigned(msgType string, data any) bool {
 	canonical, err := toCanon(data)
 	if err != nil {
 		h.log.Error("Failed to encode "+msgType+" message:", err.Error())
-		return
+		return false
 	}
 	timestamp := h.now().Unix()
 	_, secret := h.hubConfig()
@@ -540,7 +559,7 @@ func (h *Hub) sendSignedMessage(msgType string, data any) {
 	signature, err := sign(nil, msgType, canonical, timestamp, secret)
 	if err != nil {
 		h.log.Error("Failed to sign "+msgType+" message:", err.Error())
-		return
+		return false
 	}
 	var sigVal any
 	if signature != "" {
@@ -555,9 +574,9 @@ func (h *Hub) sendSignedMessage(msgType string, data any) {
 	})
 	if err != nil {
 		h.log.Error("Failed to encode "+msgType+" message:", err.Error())
-		return
+		return false
 	}
-	h.ws.send(payload)
+	return h.ws.send(payload)
 }
 
 // toCanon converts service results into jscanon-supported values.
@@ -1116,6 +1135,48 @@ func (h *Hub) buildCommands() {
 			}), nil
 		}),
 		triggers: []string{"app.list", "app.stats"},
+	})
+	h.registerAnalytics()
+}
+
+// registerAnalytics appends the analytics commands (ANALYTICS_PLAN.md §9.5 to
+// §9.7) at the end of the pinned table. analytics.batch is a task that sends
+// its batches itself, one signed message each, and returns nothing for
+// executeTask to send; its interval follows configure (10 s while an
+// analytics page is open on the Cloud).
+func (h *Hub) registerAnalytics() {
+	with := func(fn func(a AnalyticsService, payload any) (any, error)) func(payload any) (any, error) {
+		if h.deps.Analytics == nil {
+			return func(any) (any, error) { return nil, errors.New("Analytics is not available") }
+		}
+		return func(p any) (any, error) { return fn(h.deps.Analytics, p) }
+	}
+	every := time.Duration(0)
+	if h.deps.Analytics != nil {
+		every = 60 * time.Second
+	}
+	h.register("analytics.config", &command{
+		fn: with(func(a AnalyticsService, p any) (any, error) { return a.Configure(p), nil }),
+	})
+	h.register("analytics.batch", &command{
+		fn: with(func(a AnalyticsService, _ any) (any, error) {
+			a.SendBatches(func(id, body string) bool {
+				return h.sendSigned("analytics.batch", jscanon.Obj{
+					{K: "result", V: true},
+					{K: "data", V: jscanon.Obj{
+						{K: "v", V: 1},
+						{K: "id", V: id},
+						{K: "enc", V: "gzip"},
+						{K: "body", V: body},
+					}},
+				})
+			})
+			return nil, nil
+		}),
+		interval: every,
+	})
+	h.register("analytics.ack", &command{
+		fn: with(func(a AnalyticsService, p any) (any, error) { return a.Ack(p), nil }),
 	})
 }
 
