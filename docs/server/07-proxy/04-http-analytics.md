@@ -1,0 +1,63 @@
+# HTTP Analytics
+
+ODAC measures the traffic of your domains at the proxy, the place every request already passes through. There is no script to add, no cookie and no change to your app. Analytics is part of ODAC Cloud: a server sends data only while it is linked to the Cloud and the Cloud has turned analytics on for it, and the dashboard is where you read it and switch it off per domain.
+
+## What is collected
+
+The proxy looks at each request after it has been answered and keeps only coarse, sanitized values.
+
+**Pageviews.** A request counts as a pageview when it is a `GET` that returned an HTML page (or a `304` for a page), did not come from a bot and was not a browser prefetch. For each pageview ODAC keeps:
+
+| Field | What is kept |
+|---|---|
+| Path | The URL path only, cleaned and capped at 512 bytes. The query string is dropped, except the campaign parameters `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content` (and `ref` or `source` as the source) |
+| Referrer | The referring host only (for example `news.ycombinator.com`), never its path. Empty for links within your own site |
+| Location | Country, region and city, looked up on your server from a local GeoIP database |
+| Language | The primary language of the browser (`en`, `tr`, ...) |
+| Device | Device type, operating system and browser, with their major versions |
+| Visitor | A hash of the site, the visitor's address and user agent with a salt that changes every day (see below) |
+| Visit | A random number that groups the pageviews of one visit (30 minutes without a pageview, or midnight UTC, ends a visit) |
+| Status and timing | The response status and how long the request took |
+
+**HTTP health.** Per domain and per 1 or 5 minute window: request counts by status code and content type, bytes sent and a response time histogram, for the busiest paths of that window (the rest are summed into one `*` row).
+
+**404 report.** The paths that answered `404`, with the referring host, or `self` when the broken link is on your own site. Requests from bots are left out of this report.
+
+**Bots.** How many requests known crawlers made, by name and group (search engines, AI crawlers, SEO tools, social previews, monitors). Bots never count as pageviews.
+
+## What is never collected
+
+- The visitor's IP address. It is used in memory for the location lookup and the visitor hash, then forgotten. It is never written to disk and never leaves your server.
+- The full user agent, cookies, request or response headers and bodies, and any query parameter outside the campaign list above.
+- The daily salt. It is generated on your server, stored only there and replaced at midnight UTC; the old one is overwritten, not archived.
+
+## Privacy
+
+Analytics is designed to run without a consent banner under the GDPR: no cookie or other identifier is stored in the visitor's browser, and nothing sent to ODAC Cloud identifies a person. Because the salt changes every day and never leaves your server, the visitor hash cannot be linked from one day to the next, by you or by ODAC. This is also why ODAC does not report new versus returning visitors.
+
+ODAC Cloud processes this data on your behalf, so the location and visitor counts in your dashboard come with the terms you accepted for ODAC Cloud. Location data is provided by [DB-IP](https://db-ip.com) (IP to City Lite, CC BY 4.0).
+
+## How data travels
+
+The proxy keeps its counters in memory. Every 10 seconds the ODAC server collects them and writes them, compressed, to a spool on disk. While the server is connected to ODAC Cloud it sends the oldest spooled batches every minute (every 10 seconds while someone has the analytics page open), and deletes each batch once the Cloud confirms it. A batch that is not confirmed within 5 minutes is sent again; the Cloud recognizes a batch it already has and does not count it twice.
+
+If the connection is down, batches wait in the spool. The spool is capped at 64 MiB and 48 hours; past either limit the oldest batches are dropped and how many rows were lost is counted in the next batch.
+
+When ODAC updates itself, the outgoing server collects what the proxy still holds before it stops it, so an update does not lose the last seconds of traffic.
+
+## Files on your server
+
+All paths are under ODAC's data directory: `~/.odac` for the user running ODAC, which is `/var/lib/odac/.odac` on the host in the default Docker setup.
+
+| Path | Content |
+|---|---|
+| `proxy/analytics_salt` | The salt of the current day (private to ODAC's user) |
+| `analytics/spool/` | Batches waiting for the Cloud, one compressed file each (private to ODAC's user) |
+| `geo/city.mmdb` | The GeoIP database. ODAC downloads each monthly release over HTTPS, checks its SHA-256, verifies the database and swaps it in with an atomic rename, keeping the previous file if anything fails |
+| `config/analytics.json` | The analytics settings the Cloud sent last |
+
+## Turning it off
+
+- **One domain:** use the analytics toggle of that domain in the ODAC Cloud dashboard. The proxy stops collecting for it within seconds.
+- **The whole server:** set the environment variable `ODAC_ANALYTICS=off` for the ODAC container (for example under `environment:` in `docker-compose.yml`) and restart it. The proxy is told to collect nothing for any domain, and nothing is kept, spooled or sent, whatever the Cloud's settings.
+- **A server that is not linked to ODAC Cloud** collects nothing: analytics stays off until the Cloud sends its settings, and anything the proxy counted before that is discarded, never stored.
