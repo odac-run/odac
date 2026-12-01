@@ -39,10 +39,20 @@ func NewSettings() *Settings {
 	return &Settings{}
 }
 
-// Update replaces every site's setting from the records of a config push. Only records
-// that differ from the default are kept.
-func (s *Settings) Update(domains map[string]config.Website) {
+// Update replaces every site's setting from the records and tunnels of a config push.
+// A tunnel's site is its domain; a domain record of the same name wins, since odac-server
+// derives both blocks from the same setting. Only settings that differ from the default
+// are kept.
+func (s *Settings) Update(domains map[string]config.Website, tunnels []config.Tunnel) {
 	m := make(map[string]SiteSettings)
+	for _, t := range tunnels {
+		if _, routed := domains[t.Domain]; routed || t.Domain == "" {
+			continue
+		}
+		if ss := siteSettings(t.Analytics); ss != DefaultSiteSettings {
+			m[t.Domain] = ss
+		}
+	}
 	for site, w := range domains {
 		if ss := siteSettings(w.Analytics); ss != DefaultSiteSettings {
 			m[site] = ss

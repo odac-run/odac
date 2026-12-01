@@ -30,7 +30,8 @@ func TestAnalyticsDrainAndConfig(t *testing.T) {
 	s.SetAnalytics(&analytics.Control{Settings: settings, Collector: analytics.NewCollector(settings, analytics.CollectorOptions{}), Geo: geo})
 
 	push := `{"analytics":{"geo":"/var/lib/odac/geo/city.mmdb"},"domains":{"a.test":{"domain":"a.test","port":1,
-		"cert":{},"analytics":{"on":true,"pageviews":false,"bucket":60,"top":50}}},"firewall":{"enabled":false},"ssl":null,"tunnels":[]}`
+		"cert":{},"analytics":{"on":true,"pageviews":false,"bucket":60,"top":50}}},"firewall":{"enabled":false},"ssl":null,
+		"tunnels":[{"domain":"t.test","host":"127.0.0.1","port":1,"token":"x","analytics":{"on":false,"pageviews":false,"bucket":60,"top":10}}]}`
 	rec = httptest.NewRecorder()
 	s.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/config", strings.NewReader(push)))
 	if rec.Code != http.StatusOK {
@@ -41,6 +42,9 @@ func TestAnalyticsDrainAndConfig(t *testing.T) {
 	}
 	if got := settings.Site("a.test"); got != (analytics.SiteSettings{On: true, Pageviews: false, Bucket: 60, Top: 50}) {
 		t.Fatalf("site settings %+v", got)
+	}
+	if got := settings.Site("t.test"); got != (analytics.SiteSettings{On: false, Pageviews: false, Bucket: 60, Top: 10}) {
+		t.Fatalf("tunnel settings %+v", got)
 	}
 
 	rec = httptest.NewRecorder()

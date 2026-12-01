@@ -63,11 +63,40 @@ func TestProxyPayloadCarriesAnalytics(t *testing.T) {
 	}
 }
 
+func TestProxyPayloadTunnelsCarryAnalytics(t *testing.T) {
+	cs := newControlServer(t)
+	p, fp := newTestProxy(t, cs, nil)
+	seedApps(p)
+	p.SetAnalytics(&fakeAnalytics{proc: fp})
+	p.SetTunnels([]Tunnel{
+		{Domain: "t.test", Container: "hostapp", Token: "tok"},
+		{Domain: "port.test", Container: "hostapp", Token: "tok2"},
+	})
+
+	var got proxyconfig.Config
+	if err := json.Unmarshal(<-cs.configs, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Tunnels) != 2 {
+		t.Fatalf("tunnels = %+v", got.Tunnels)
+	}
+	for _, tn := range got.Tunnels {
+		a := tn.Analytics
+		if a == nil || a.On == nil || a.Pageviews == nil {
+			t.Fatalf("%s: analytics block %+v", tn.Domain, a)
+		}
+		wantOn := tn.Domain != "port.test"
+		if *a.On != wantOn || *a.Pageviews != wantOn || a.Bucket != 60 || a.Top != 25 {
+			t.Errorf("%s: analytics %+v, want on=%v", tn.Domain, a, wantOn)
+		}
+	}
+}
+
 func TestProxyPayloadWithoutAnalyticsHasNoBlock(t *testing.T) {
 	cs := newControlServer(t)
 	p, _ := newTestProxy(t, cs, nil)
 	seedApps(p)
-	p.SyncConfig()
+	p.SetTunnels([]Tunnel{{Domain: "t.test", Container: "hostapp", Token: "tok"}})
 	payload := cs.nextConfig(t)
 	if _, ok := payload["analytics"]; ok {
 		t.Fatal("top-level analytics without the service")
@@ -75,6 +104,11 @@ func TestProxyPayloadWithoutAnalyticsHasNoBlock(t *testing.T) {
 	for name, rec := range payload["domains"].(map[string]any) {
 		if _, ok := rec.(map[string]any)["analytics"]; ok {
 			t.Fatalf("%s carries analytics without the service", name)
+		}
+	}
+	for _, tn := range payload["tunnels"].([]any) {
+		if _, ok := tn.(map[string]any)["analytics"]; ok {
+			t.Fatal("a tunnel carries analytics without the service")
 		}
 	}
 }

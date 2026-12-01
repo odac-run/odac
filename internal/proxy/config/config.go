@@ -87,6 +87,11 @@ type Tunnel struct {
 
 	// Key signs the connection headers the agent forwards, as Website.Key does.
 	Key string `json:"key,omitempty"`
+
+	// Analytics is the tunnel domain's analytics setting, the same block as
+	// Website.Analytics (wire contract §9.4), so a tunnel-only site gets its plan's
+	// bucket and top too.
+	Analytics *WebsiteAnalytics `json:"analytics,omitempty"`
 }
 
 // Website represents a single site configuration

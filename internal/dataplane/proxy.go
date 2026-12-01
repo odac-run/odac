@@ -664,6 +664,9 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 		if authKey != "" {
 			entry["key"] = mtls.AppKey(authKey, mtls.AppIdentity(app))
 		}
+		if analytics != nil {
+			entry["analytics"] = analytics.Site(tn.Domain)
+		}
 		tunnels = append(tunnels, entry)
 	}
 

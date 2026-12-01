@@ -27,7 +27,7 @@ func newClock(t time.Time) *fakeClock { c := &fakeClock{}; c.set(t); return c }
 func boolp(b bool) *bool              { return &b }
 func settingsFor(m map[string]config.Website) *Settings {
 	s := NewSettings()
-	s.Update(m)
+	s.Update(m, nil)
 	return s
 }
 
@@ -218,6 +218,40 @@ func TestSettingsDefaults(t *testing.T) {
 	}
 	if DefaultSiteSettings != (SiteSettings{On: true, Pageviews: true, Bucket: 300, Top: 10}) {
 		t.Fatal("defaults drifted from §9.4")
+	}
+}
+
+func TestSettingsTunnels(t *testing.T) {
+	var cfg config.Config
+	err := json.Unmarshal([]byte(`{"domains":{"both.test":{"analytics":{"bucket":60,"top":20}}},"tunnels":[
+		{"domain":"t.test","analytics":{"on":true,"pageviews":false,"bucket":60,"top":50}},
+		{"domain":"plain.test"},
+		{"domain":"both.test","analytics":{"on":false}}]}`), &cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewSettings()
+	s.Update(cfg.Domains, cfg.Tunnels)
+	cases := map[string]SiteSettings{
+		"t.test":     {On: true, Pageviews: false, Bucket: 60, Top: 50},
+		"plain.test": DefaultSiteSettings,
+		// A domain record of the same name wins over the tunnel's block.
+		"both.test": {On: true, Pageviews: true, Bucket: 60, Top: 20},
+	}
+	for site, want := range cases {
+		if got := s.Site(site); got != want {
+			t.Errorf("%s: %+v, want %+v", site, got, want)
+		}
+	}
+
+	// A tunnel's records carry its domain as their site, so its bucket applies.
+	c := NewCollector(s, CollectorOptions{Now: newClock(t0.Add(2 * time.Minute)).Now})
+	ev := event("t.test", "/", 200, t0.Add(30*time.Second), time.Millisecond)
+	ev.Record.Tunnel = true
+	c.Observe(ev)
+	b := c.Drain()
+	if len(b.Health) != 1 || b.Health[0].Bucket != 60 || b.Health[0].T != t0.UnixMilli() {
+		t.Fatalf("tunnel health rows %+v", b.Health)
 	}
 }
 

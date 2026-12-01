@@ -144,9 +144,9 @@ func (r *Raw) split(limit int) []*Raw {
 }
 
 // filter drops the rows keep refuses: every row of a site it turns off, and the pageviews
-// of a site whose pageviews are paused. It runs on what the proxy drained, so a site the
-// proxy could not be told about (a tunnel without a domain record) still follows the hub's
-// setting. Rows without a readable site are dropped.
+// of a site whose pageviews are paused. It runs on what the proxy drained, so rows the
+// proxy recorded under the previous config (a toggle or a pause between two drains) still
+// follow the hub's current setting. Rows without a readable site are dropped.
 func (r *Raw) filter(keep func(site string, pageview bool) bool) {
 	var probe struct {
 		Site string `json:"site"`

@@ -23,7 +23,7 @@ const firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefo
 
 func pipeline(t testing.TB, now func() time.Time) (*analytics.Capture, *analytics.Aggregator, *analytics.Control) {
 	settings := analytics.NewSettings()
-	settings.Update(map[string]config.Website{"shop.test": {Analytics: &config.WebsiteAnalytics{Bucket: 60}}})
+	settings.Update(map[string]config.Website{"shop.test": {Analytics: &config.WebsiteAnalytics{Bucket: 60}}}, nil)
 	capture := analytics.NewCapture(0)
 	collector := analytics.NewCollector(settings, analytics.CollectorOptions{QueueDropped: capture.Dropped, Now: now})
 	geo := geoip.New(nil)

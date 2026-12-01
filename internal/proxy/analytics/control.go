@@ -19,10 +19,11 @@ type Control struct {
 	Geo       GeoPath // nil: no GeoIP
 }
 
-// Configure applies a config push: every site's setting and the GeoIP file. A push
+// Configure applies a config push: every site's setting (records and tunnels) and the
+// GeoIP file. A push
 // without an analytics block turns geolocation off.
 func (c *Control) Configure(cfg *config.Config) {
-	c.Settings.Update(cfg.Domains)
+	c.Settings.Update(cfg.Domains, cfg.Tunnels)
 	if c.Geo != nil {
 		geo := ""
 		if cfg.Analytics != nil {
