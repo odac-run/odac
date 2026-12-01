@@ -16,8 +16,8 @@ Most architectural invariants live next to the code they govern, in a package-le
 | Area | File | Covers |
 |---|---|---|
 | Backups | `internal/backup/AGENTS.md` | odac-backup boundary and wire protocol, helper containment, thinning, shared targets, verification, consistency and dumps, scheduling and handover, restores, snapshots, server identity, owner claims, settings secrets |
-| Analytics (server) | `internal/analytics/AGENTS.md` | proxy drain and final drain, collection gating, spool immutability and drop accounting, update-overlap locking, GeoIP install by rename |
-| Proxy | `internal/proxy/AGENTS.md` | HTTP/3 handover, cache and `ModifyResponse`, `Rewrite` vs `Director`, page cache, verdict cache, early hints, unix socket dial, signed connection headers |
+| Analytics (server) | `internal/analytics/AGENTS.md` | proxy drain and final drain, collection gating, spool immutability and drop accounting, update-overlap locking, GeoIP install by rename, no personal data, end-to-end test |
+| Proxy | `internal/proxy/AGENTS.md` | analytics capture (no blocking, bounded buffers, salt and raw data never leave, panics recovered), linear host resolution, HTTP/3 handover, cache and `ModifyResponse`, `Rewrite` vs `Director`, page cache, verdict cache, early hints, unix socket dial, signed connection headers |
 | Domains / mTLS | `internal/domains/AGENTS.md` | client certificate policy, scope, per-host issuers, imports, CA keys, certificate store, app narrowing of mTLS actions |
 | Mail | `internal/mail/AGENTS.md` | raw-first storage, attachments index, write paths, spam screening, TNEF, flags JSON, blob sweeper, outbound queue, `mail.send` narrowing |
 | App manager | `internal/appmgr/AGENTS.md` | Blue-Green/ZDD and host networking, network mode vs isolation, kernel caps, resources, GPU, `app.list` reporting, runtime backfill and overrides, image set and rollback, build tags, networks, config lock and Docker probes, proxy socket dirs |
