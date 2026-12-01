@@ -63,7 +63,7 @@ func newE2EStack(t *testing.T) *e2eStack {
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/old":
+		case r.URL.Path == "/old", strings.HasPrefix(r.URL.Path, "/api/webhook/"):
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
 			io.WriteString(w, "not found")
@@ -265,6 +265,10 @@ func TestAnalyticsEndToEnd(t *testing.T) {
 		{stack.public, "shop.test", "/app.js", with(map[string]string{"Referer": "https://shop.test/blog/post"}), 200},
 		// An internal broken link.
 		{stack.public, "shop.test", "/old?session=abc", with(map[string]string{"Referer": "https://shop.test/blog/post?x=1", "Accept": "text/html"}), 404},
+		// Secrets in the path are masked in every row: a pageview with a reset token and a
+		// 404 for a webhook URL.
+		{stack.public, "shop.test", "/reset/550e8400-e29b-41d4-a716-446655440000", with(map[string]string{"Accept": "text/html"}), 200},
+		{stack.public, "shop.test", "/api/webhook/" + strings.Repeat("0123456789abcdef", 4), browser, 404},
 		// A crawler: counted as a bot, never a pageview.
 		{stack.public, "shop.test", "/", map[string]string{"User-Agent": e2eBotUA, "Accept": "text/html"}, 200},
 		// A tunnel pageview: the visitor address comes from the Cloud's header.
@@ -286,7 +290,7 @@ func TestAnalyticsEndToEnd(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if st := stack.aggregator.Stats(); st.Pageviews != 2 || st.Bots != 1 || st.Dropped != 0 || st.Panics != 0 {
+	if st := stack.aggregator.Stats(); st.Pageviews != 3 || st.Bots != 1 || st.Dropped != 0 || st.Panics != 0 {
 		t.Fatalf("aggregator stats %+v", st)
 	}
 
@@ -461,18 +465,24 @@ func checkBatch(t *testing.T, body []byte, started, ended time.Time) {
 		"v": 1.0,
 		"pageviews": []any{
 			pageview("shop.test", "/blog/post", "news.ycombinator.com", "hn", "launch"),
+			pageview("shop.test", "/reset/:id", "", "", ""),
 			pageview("tun.test", "/welcome", "", "", ""),
 		},
 		"health": sortedJSON(
 			health("shop.test", "/blog/post", 200, "html"),
 			health("shop.test", "/app.js", 200, "js"),
 			health("shop.test", "/old", 404, "other"),
+			health("shop.test", "/reset/:id", 200, "html"),
+			health("shop.test", "/api/webhook/:id", 404, "other"),
 			health("shop.test", "/", 200, "html"),
 			health("tun.test", "/welcome", 200, "html"),
 		),
-		"notfound": []any{map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "path": "/old", "referrer": "self", "count": 1.0}},
-		"bots":     []any{map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "group": "search", "name": "Googlebot", "count": 1.0}},
-		"dropped":  map[string]any{"pageviews": 0.0, "health": 0.0},
+		"notfound": sortedJSON(
+			map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "path": "/old", "referrer": "self", "count": 1.0},
+			map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "path": "/api/webhook/:id", "referrer": "", "count": 1.0},
+		),
+		"bots":    []any{map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "group": "search", "name": "Googlebot", "count": 1.0}},
+		"dropped": map[string]any{"pageviews": 0.0, "health": 0.0},
 	}
 	if !reflect.DeepEqual(got, want) {
 		g, _ := json.MarshalIndent(got, "", "  ")

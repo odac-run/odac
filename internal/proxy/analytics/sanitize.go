@@ -36,19 +36,157 @@ type UTM struct {
 }
 
 // SanitizePath turns a request path (already percent-decoded once by net/http, and never
-// decoded again here) into the form a pageview stores: control and format characters
-// removed, invalid UTF-8 replaced, at most MaxPathBytes bytes cut on a rune boundary,
+// decoded again here) into the form every row stores (pageview, health, 404): control and
+// format characters removed, invalid UTF-8 replaced, secret-looking segments masked as
+// MaskedSegment (see maskSecrets), at most MaxPathBytes bytes cut on a rune boundary,
 // always starting with "/" (an asterisk-form "*" becomes "/*", so it can never pass for
-// the health counters' "*" row). An empty result is "/".
+// the health counters' "*" row). An empty result is "/". Masking runs before the cut, so
+// a secret that straddles the limit is masked whole instead of leaking its first bytes.
 func SanitizePath(path string) string {
-	p := cleanText(path, MaxPathBytes)
+	p := path
+	if !printableASCII(p) {
+		// Cleaning never cuts here: an invalid byte can grow to a 3 byte U+FFFD.
+		p = cleanText(p, 3*len(p))
+	}
 	if p == "" {
 		return "/"
 	}
 	if p[0] != '/' {
-		p = cleanText("/"+p, MaxPathBytes)
+		p = "/" + p
 	}
-	return p
+	return truncateRunes(maskSecrets(p), MaxPathBytes)
+}
+
+// MaskedSegment replaces a path segment that looks like a credential or an opaque id
+// (§9.2 amendment after I1): webhook tokens, signed links and session ids in paths would
+// otherwise be stored and shown as top pages.
+const MaskedSegment = ":id"
+
+// minSecretBytes is the shortest segment any masking rule can match: 16 hex digits.
+const minSecretBytes = 16
+
+// maskSecrets replaces every "/"-separated segment of p that secretSegment matches with
+// MaskedSegment. A path with nothing to mask is returned as is, without allocating.
+func maskSecrets(p string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(p); {
+		j := strings.IndexByte(p[i:], '/')
+		if j < 0 {
+			j = len(p)
+		} else {
+			j += i
+		}
+		if j-i >= minSecretBytes && secretSegment(p[i:j]) {
+			if b.Cap() == 0 {
+				b.Grow(len(p))
+			}
+			b.WriteString(p[last:i])
+			b.WriteString(MaskedSegment)
+			last = j
+		}
+		i = j + 1
+	}
+	if b.Cap() == 0 {
+		return p
+	}
+	b.WriteString(p[last:])
+	return b.String()
+}
+
+// secretSegment reports whether one path segment looks like a credential or an opaque
+// id. It matches when the segment is
+//
+//	(a) hex digits and dashes with at least 16 hex digits (hex tokens, UUIDs, long
+//	    numeric ids);
+//	(b) at least 24 bytes of [A-Za-z0-9_-] mixing letters and digits, unless it reads
+//	    as a slug: it must hold a dash/underscore-free run of 16+ bytes that mixes
+//	    letters and digits, or at least 4 letter/digit changes inside such runs, so
+//	    "2024-annual-report-final" is kept while API keys and base64url tokens are not;
+//	(c) a JWT: three dot-separated base64url parts, the first starting with "eyJ" (the
+//	    encoding of `{"`) and the second non-empty (the third is empty when unsigned).
+//
+// It is one table-driven pass over the bytes and stops at the first byte no rule allows.
+func secretSegment(s string) bool {
+	var seen, runSeen, prev uint8 // seen: union of all classes; runSeen, prev: of this run
+	hexDigits, dots, run, maxMixedRun, changes := 0, 0, 0, 0, 0
+	for i := 0; i < len(s); i++ {
+		c := segClass[s[i]]
+		if c == 0 {
+			return false
+		}
+		seen |= c
+		hexDigits += int(c>>2) & 1
+		if k := c & clsAlnum; k != 0 {
+			// prev^k is 3 exactly when a letter follows a digit or a digit a letter.
+			changes += int(prev^k+1) >> 2
+			prev = k
+			runSeen |= k
+			run++
+			continue
+		}
+		if runSeen == clsAlnum && run > maxMixedRun {
+			maxMixedRun = run
+		}
+		dots += int(c>>6) & 1
+		run, runSeen, prev = 0, 0, 0
+	}
+	if runSeen == clsAlnum && run > maxMixedRun {
+		maxMixedRun = run
+	}
+	switch dots {
+	case 0:
+		if seen&(clsOtherLetter|clsUnderscore) == 0 && hexDigits >= 16 {
+			return true
+		}
+		return len(s) >= 24 && seen&clsAlnum == clsAlnum && (maxMixedRun >= 16 || changes >= 4)
+	case 2:
+		x, rest, _ := strings.Cut(s, ".")
+		y, _, _ := strings.Cut(rest, ".")
+		return strings.HasPrefix(x, "eyJ") && y != ""
+	}
+	return false
+}
+
+// Byte classes of secretSegment. A letter has clsLetter, plus clsHex for a-f/A-F or
+// clsOtherLetter for the rest; a digit has clsDigit|clsHex. Zero is a byte no rule allows.
+const (
+	clsDigit uint8 = 1 << iota
+	clsLetter
+	clsHex
+	clsOtherLetter
+	clsDash
+	clsUnderscore
+	clsDot
+
+	clsAlnum = clsDigit | clsLetter
+)
+
+var segClass = func() (t [256]uint8) {
+	for c := '0'; c <= '9'; c++ {
+		t[c] = clsDigit | clsHex
+	}
+	for c := 'a'; c <= 'z'; c++ {
+		k := clsLetter | clsOtherLetter
+		if c <= 'f' {
+			k = clsLetter | clsHex
+		}
+		t[c], t[c-'a'+'A'] = k, k
+	}
+	t['-'], t['_'], t['.'] = clsDash, clsUnderscore, clsDot
+	return t
+}()
+
+// truncateRunes cuts s to at most max bytes without splitting a UTF-8 sequence.
+func truncateRunes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	i := max
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }
 
 // ParseUTM keeps only the allowlisted campaign parameters of a raw query string. The
@@ -261,6 +399,18 @@ func cleanText(s string, max int) string {
 	b.Grow(min(len(s), max))
 	invalid := false
 	for i := 0; i < len(s); {
+		if c := s[i]; c < utf8.RuneSelf {
+			i++
+			invalid = false
+			if c < 0x20 || c == 0x7f {
+				continue
+			}
+			if b.Len() >= max {
+				break
+			}
+			b.WriteByte(c)
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		i += size
 		if r == utf8.RuneError && size == 1 {

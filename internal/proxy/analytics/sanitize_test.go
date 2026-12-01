@@ -8,7 +8,7 @@ import (
 )
 
 func TestSanitizePath(t *testing.T) {
-	long := "/" + strings.Repeat("a", 600)
+	long := "/" + strings.Repeat("x", 600)
 	// 511 ASCII bytes then a 3 byte rune: the rune would cross the limit.
 	straddle := "/" + strings.Repeat("a", 510) + "€"
 	cases := []struct {
@@ -36,6 +36,67 @@ func TestSanitizePath(t *testing.T) {
 				t.Fatalf("SanitizePath(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSanitizePathMasksSecrets(t *testing.T) {
+	hex64 := strings.Repeat("0123456789abcdef", 4)
+	jwt := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	// A secret that crosses the byte limit is masked whole, never cut and kept.
+	pad := "/" + strings.Repeat("x", 490)
+	cases := []struct {
+		name, in, want string
+	}{
+		// (a) hex digits and dashes, 16+ hex digits.
+		{"hex webhook token", "/api/webhook/" + hex64, "/api/webhook/:id"},
+		{"uppercase hex", "/k/0123456789ABCDEF", "/k/:id"},
+		{"16 hex digits", "/k/0123456789abcdef", "/k/:id"},
+		{"15 hex digits kept", "/k/0123456789abcde", "/k/0123456789abcde"},
+		{"uuid", "/orders/550e8400-e29b-41d4-a716-446655440000/edit", "/orders/:id/edit"},
+		{"long numeric id", "/status/1460323737035677698", "/status/:id"},
+		{"date kept", "/archive/2024-12-01", "/archive/2024-12-01"},
+		{"dashes do not count", "/k/0123-4567-89ab-cde", "/k/0123-4567-89ab-cde"},
+		// (b) 24+ bytes of [A-Za-z0-9_-] mixing letters and digits, not a slug.
+		{"api key", "/hook/sk_live_51HqLyjWDarjtT1zdp7dcXpB2", "/hook/:id"},
+		{"github token", "/t/ghp_R2d2C3poX9yZ8wV7uT6sR5qP4oN3mL2kJ1", "/t/:id"},
+		{"base64url with separators", "/reset/aB3x-Y9k2Lm_Np7Q-rS4tU1v", "/reset/:id"},
+		{"base64url 43", "/s/q3Zr7v-K9mWpX2Lc_8TfYbN4hJ6dGs1eAuVo0iR5kQw", "/s/:id"},
+		{"slug kept", "/blog/2024-annual-report-final", "/blog/2024-annual-report-final"},
+		{"long slug kept", "/blog/how-to-install-docker-on-ubuntu-22-04", "/blog/how-to-install-docker-on-ubuntu-22-04"},
+		{"product slug kept", "/p/iphone15-pro-max-256gb-blue-edition", "/p/iphone15-pro-max-256gb-blue-edition"},
+		{"short mixed kept", "/products/abc123", "/products/abc123"},
+		{"letters only kept", "/docs/getting_started_with_the_dashboard", "/docs/getting_started_with_the_dashboard"},
+		{"23 bytes kept", "/k/a1b2c3d4e5f6g7h8i9j0k1z", "/k/a1b2c3d4e5f6g7h8i9j0k1z"},
+		// (c) JWT.
+		{"jwt", "/auth/" + jwt + "/done", "/auth/:id/done"},
+		{"unsigned jwt", "/a/eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.", "/a/:id"},
+		{"asset with dots kept", "/js/jquery.min.js", "/js/jquery.min.js"},
+		{"versioned asset kept", "/static/main.0a1b2c3d.chunk", "/static/main.0a1b2c3d.chunk"},
+		{"hex file name kept", "/f/" + hex64 + ".json", "/f/" + hex64 + ".json"},
+		// Shape of the path.
+		{"several secrets", "/" + hex64 + "/x/" + hex64, "/:id/x/:id"},
+		{"trailing slash", "/api/webhook/" + hex64 + "/", "/api/webhook/:id/"},
+		{"empty segments kept", "//" + hex64 + "//", "//:id//"},
+		{"no leading slash", hex64, "/:id"},
+		{"unicode around", "/café/" + hex64 + "/日本", "/café/:id/日本"},
+		{"unicode inside kept", "/k/0123456789abcdefé", "/k/0123456789abcdefé"},
+		{"format character inside removed first", "/k/0123456789\u200babcdef", "/k/:id"},
+		{"masked before the cut", pad + "/" + hex64, pad + "/:id"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizePath(tc.in); got != tc.want {
+				t.Fatalf("SanitizePath(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanitizePathDoesNotAllocateWithoutSecrets(t *testing.T) {
+	for _, path := range []string{"/blog/2024-annual-report-final", "/" + strings.Repeat("abcdefgh/", 80)} {
+		if n := testing.AllocsPerRun(100, func() { _ = SanitizePath(path) }); n != 0 {
+			t.Fatalf("%v allocations for %q", n, path)
+		}
 	}
 }
 
@@ -196,7 +257,10 @@ func checkClean(t *testing.T, label, s string, max int) {
 }
 
 func FuzzSanitizePath(f *testing.F) {
-	for _, s := range []string{"", "/", "/a\x00b", "/caf\xc3\xa9", "\xff\xfe", strings.Repeat("€", 200), "*", "/a\u202eb\u200b"} {
+	for _, s := range []string{"", "/", "/a\x00b", "/caf\xc3\xa9", "\xff\xfe", strings.Repeat("€", 200), "*", "/a\u202eb\u200b",
+		"/api/webhook/" + strings.Repeat("0123456789abcdef", 4), "/o/550e8400-e29b-41d4-a716-446655440000/",
+		"/t/ghp_R2d2C3poX9yZ8wV7uT6sR5qP4oN3mL2kJ1", "/a/eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.", "/blog/2024-annual-report-final",
+		"/k/0123456789\u200babcdef", "/" + strings.Repeat("x", 500) + "/" + strings.Repeat("ab12", 10)} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, in string) {
@@ -205,6 +269,17 @@ func FuzzSanitizePath(f *testing.F) {
 			t.Fatalf("path %q does not start with /", out)
 		}
 		checkClean(t, "path", out, MaxPathBytes)
+		// The last segment may be the cut end of a longer one, so only whole segments
+		// are checked.
+		segs := strings.Split(out, "/")
+		for _, seg := range segs[:len(segs)-1] {
+			if secretSegment(seg) {
+				t.Fatalf("segment %q of %q left unmasked", seg, out)
+			}
+		}
+		if len(in) < MaxPathBytes/3 && secretSegment(segs[len(segs)-1]) {
+			t.Fatalf("last segment of %q left unmasked", out)
+		}
 	})
 }
 
@@ -271,4 +346,23 @@ func FuzzNormalizeHost(f *testing.F) {
 	f.Fuzz(func(t *testing.T, in string) {
 		_ = NormalizeHost(in)
 	})
+}
+
+// BenchmarkSanitizePath covers the common clean path, a long clean path past the limit,
+// a path with a secret segment and a path that needs cleaning.
+func BenchmarkSanitizePath(b *testing.B) {
+	cases := []struct{ name, path string }{
+		{"clean", "/blog/2024-annual-report-final"},
+		{"long", "/" + strings.Repeat("abcdefgh/", 80)},
+		{"secret", "/api/webhook/" + strings.Repeat("0123456789abcdef", 4)},
+		{"dirty", "/café/a​b/" + strings.Repeat("x", 40)},
+	}
+	for _, c := range cases {
+		b.Run(c.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = SanitizePath(c.path)
+			}
+		})
+	}
 }
