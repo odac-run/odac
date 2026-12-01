@@ -209,3 +209,22 @@ func BenchmarkLocate(b *testing.B) {
 		r.Locate(addr)
 	}
 }
+
+func TestVerify(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "city.mmdb")
+	writeDB(t, good, istanbul(t))
+	if err := Verify(good); err != nil {
+		t.Fatalf("Verify(valid) = %v", err)
+	}
+	bad := filepath.Join(dir, "bad.mmdb")
+	if err := os.WriteFile(bad, []byte("not a database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if Verify(bad) == nil {
+		t.Fatal("Verify accepted garbage")
+	}
+	if Verify(filepath.Join(dir, "missing.mmdb")) == nil {
+		t.Fatal("Verify accepted a missing file")
+	}
+}

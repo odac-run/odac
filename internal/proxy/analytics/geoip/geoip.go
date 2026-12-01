@@ -210,6 +210,17 @@ func (r *Reader) fail(path, version string, err error) {
 	r.logf("[Analytics GeoIP] %s unusable, keeping the previous database: %v", filepath.Base(path), err)
 }
 
+// Verify opens and walks a database file the way the reader does before it swaps one in,
+// then closes it. odac-server checks a downloaded release with it before renaming the file
+// into place, so the proxy never polls its way onto a file it would refuse.
+func Verify(path string) error {
+	db, err := open(path)
+	if err != nil {
+		return err
+	}
+	return db.Close()
+}
+
 // open maps the file and walks it whole once: a lookup on a malformed file could read
 // garbage, and verifying here costs one pass off the request path.
 func open(path string) (*maxminddb.Reader, error) {
