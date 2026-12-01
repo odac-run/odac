@@ -18,6 +18,11 @@ func TestSanitizePath(t *testing.T) {
 		{"empty", "", "/"},
 		{"only controls", "\x00\x1f\x7f", "/"},
 		{"controls removed", "/a\r\nb\tc\x00d\u0085e", "/abcde"},
+		{"format characters removed", "/a\u202eb\u200bc\u200dd\u2066e\ufefff\u00adg", "/abcdefg"},
+		{"only format characters", "\u202e\u200b", "/"},
+		{"leading slash added", "*", "/*"},
+		{"leading slash after stripping", "\u200b/x", "/x"},
+		{"leading slash added to relative", "a/b", "/a/b"},
 		{"unicode kept", "/café/日本", "/café/日本"},
 		{"space kept", "/a b", "/a b"},
 		{"literal percent not decoded again", "/a%41", "/a%41"},
@@ -62,6 +67,7 @@ func TestParseUTM(t *testing.T) {
 		{"no value", "utm_source&utm_medium=", UTM{}},
 		{"semicolon is not a separator", "utm_source=a;utm_medium=b", UTM{Source: "a;utm_medium=b"}},
 		{"controls and spaces trimmed", "utm_source=%20%0Ahi%00%20", UTM{Source: "hi"}},
+		{"format characters removed", "utm_campaign=sp%E2%80%AEring%E2%80%8B", UTM{Campaign: "spring"}},
 		{"long value cut", "utm_term=" + strings.Repeat("x", 300), UTM{Term: strings.Repeat("x", MaxUTMBytes)}},
 		{"invalid utf-8 replaced", "utm_source=%FF%FEa", UTM{Source: "\uFFFDa"}},
 	}
@@ -98,6 +104,8 @@ func TestSanitizeReferrer(t *testing.T) {
 		{"bad scheme", "1http://a.test/", ""},
 		{"non ascii host", "https://bücher.test/", ""},
 		{"space in host", "https://a b.test/", ""},
+		{"bidi override in host", "https://a\u202eb.test/", ""},
+		{"zero width in host", "https://ex\u200bample.org/", ""},
 		{"empty", "", ""},
 		{"too long", "https://" + strings.Repeat("a", 254) + "/", ""},
 	}
@@ -161,20 +169,20 @@ func checkClean(t *testing.T, label, s string, max int) {
 		t.Fatalf("%s: invalid UTF-8 %q", label, s)
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) {
-			t.Fatalf("%s: control character %U in %q", label, r, s)
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("%s: control or format character %U in %q", label, r, s)
 		}
 	}
 }
 
 func FuzzSanitizePath(f *testing.F) {
-	for _, s := range []string{"", "/", "/a\x00b", "/caf\xc3\xa9", "\xff\xfe", strings.Repeat("€", 200)} {
+	for _, s := range []string{"", "/", "/a\x00b", "/caf\xc3\xa9", "\xff\xfe", strings.Repeat("€", 200), "*", "/a\u202eb\u200b"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, in string) {
 		out := SanitizePath(in)
-		if out == "" {
-			t.Fatal("empty path")
+		if out == "" || out[0] != '/' {
+			t.Fatalf("path %q does not start with /", out)
 		}
 		checkClean(t, "path", out, MaxPathBytes)
 	})

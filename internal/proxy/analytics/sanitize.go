@@ -36,14 +36,19 @@ type UTM struct {
 }
 
 // SanitizePath turns a request path (already percent-decoded once by net/http, and never
-// decoded again here) into the form a pageview stores: control characters removed,
-// invalid UTF-8 replaced, at most MaxPathBytes bytes cut on a rune boundary. An empty
-// result is "/".
+// decoded again here) into the form a pageview stores: control and format characters
+// removed, invalid UTF-8 replaced, at most MaxPathBytes bytes cut on a rune boundary,
+// always starting with "/" (an asterisk-form "*" becomes "/*", so it can never pass for
+// the health counters' "*" row). An empty result is "/".
 func SanitizePath(path string) string {
-	if p := cleanText(path, MaxPathBytes); p != "" {
-		return p
+	p := cleanText(path, MaxPathBytes)
+	if p == "" {
+		return "/"
 	}
-	return "/"
+	if p[0] != '/' {
+		p = cleanText("/"+p, MaxPathBytes)
+	}
+	return p
 }
 
 // ParseUTM keeps only the allowlisted campaign parameters of a raw query string. The
@@ -210,9 +215,18 @@ func validHost(s string, ipv6 bool) bool {
 	return true
 }
 
-// cleanText removes control characters, replaces each run of invalid UTF-8 with one
-// U+FFFD and cuts the result to at most max bytes on a rune boundary. Printable ASCII
-// within the limit, the common case, is returned without allocating.
+// SanitizeText is the cleaning every free-text field gets before it is buffered: control
+// and format characters removed, invalid UTF-8 replaced, cut to max bytes on a rune
+// boundary, surrounding spaces trimmed. Collaborators (GeoIP names) use it on data that
+// did not come from the request but still ends up on the wire.
+func SanitizeText(s string, max int) string {
+	return strings.TrimSpace(cleanText(s, max))
+}
+
+// cleanText removes control (Cc) and format (Cf: bidi overrides, zero-width) characters,
+// replaces each run of invalid UTF-8 with one U+FFFD and cuts the result to at most max
+// bytes on a rune boundary. Printable ASCII within the limit, the common case, is
+// returned without allocating.
 func cleanText(s string, max int) string {
 	if len(s) <= max && printableASCII(s) {
 		return s
@@ -230,7 +244,7 @@ func cleanText(s string, max int) string {
 			invalid = true
 		} else {
 			invalid = false
-			if unicode.IsControl(r) {
+			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 				continue
 			}
 		}
