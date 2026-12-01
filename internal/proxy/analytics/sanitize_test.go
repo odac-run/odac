@@ -118,6 +118,26 @@ func TestSanitizeReferrer(t *testing.T) {
 	}
 }
 
+func TestNotFoundReferrer(t *testing.T) {
+	cases := []struct {
+		name, referer, want string
+	}{
+		{"foreign host", "https://news.example.org/post?id=1", "news.example.org"},
+		{"same host is self", "https://www.mysite.test/other", SelfReferrer},
+		{"same site key is self", "https://example.test/", SelfReferrer},
+		{"none", "", ""},
+		{"malformed", "/just/a/path", ""},
+		{"a host named self stays ambiguous-free", "http://self/", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := NotFoundReferrer(tc.referer, "mysite.test", "example.test"); got != tc.want {
+				t.Fatalf("NotFoundReferrer(%q) = %q, want %q", tc.referer, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPrimaryLanguage(t *testing.T) {
 	cases := map[string]string{
 		"tr-TR,tr;q=0.9,en-US;q=0.8": "tr",

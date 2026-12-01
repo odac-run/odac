@@ -74,7 +74,7 @@ func TestCollectorHealthTopN(t *testing.T) {
 		}
 		got[fmt.Sprintf("%s %d %s", r.Path, r.Status, r.Kind)] = r
 	}
-	want := map[string]uint64{"/a 200 html": 5, "/a 500 html": 1, "/b 200 html": 3, "* 200 html": 2, "* 200 js": 1}
+	want := map[string]uint64{"/a 200 html": 5, "/a 500 html": 1, "/b 200 html": 3, "* 200 html": 2, "* 200 js": 1, "* 499 html": 1}
 	if len(got) != len(want) {
 		t.Fatalf("rows %v, want %v", got, want)
 	}
@@ -124,6 +124,12 @@ func TestCollectorNotFoundAndBots(t *testing.T) {
 	miss("/old", "https://news.example.org/post?id=1", 3)
 	miss("/old", "https://a.test/blog", 2)
 	miss("/gone", "", 1)
+	crawler := event("a.test", "/wp-login.php", 404, t0, time.Millisecond)
+	crawler.Agent = Agent{Bot: true, BotGroup: "seo", BotName: "AhrefsBot"}
+	crawler.Record.ContentType = ""
+	for range 5 {
+		c.Observe(crawler) // a bot's 404s are in bots and health, never in notfound
+	}
 	bot := event("a.test", "/", 200, t0, time.Millisecond)
 	bot.Agent = Agent{Bot: true, BotGroup: "ai", BotName: "GPTBot"}
 	c.Observe(bot)
@@ -133,13 +139,29 @@ func TestCollectorNotFoundAndBots(t *testing.T) {
 	b := c.Drain()
 	want := []NotFoundRow{
 		{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Path: "/old", Referrer: "news.example.org", Count: 3},
-		{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Path: "/old", Referrer: "", Count: 2},
+		{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Path: "/old", Referrer: SelfReferrer, Count: 2},
 	}
 	if !reflect.DeepEqual(b.NotFound, want) {
 		t.Fatalf("notfound %+v, want %+v", b.NotFound, want)
 	}
-	if len(b.Bots) != 1 || b.Bots[0] != (BotRow{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Group: "ai", Name: "GPTBot", Count: 2}) {
+	if len(b.Bots) != 2 {
 		t.Fatalf("bots %+v", b.Bots)
+	}
+	for _, r := range b.Bots {
+		ok := r == (BotRow{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Group: "ai", Name: "GPTBot", Count: 2}) ||
+			r == (BotRow{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Group: "seo", Name: "AhrefsBot", Count: 5})
+		if !ok {
+			t.Fatalf("bot row %+v", r)
+		}
+	}
+	var crawled uint64
+	for _, r := range b.Health {
+		if r.Status == 404 {
+			crawled += r.Count
+		}
+	}
+	if crawled != 11 {
+		t.Fatalf("404 health count %d, want 11 (6 human, 5 bot)", crawled)
 	}
 	for _, r := range b.Health {
 		if r.Status == 404 && r.Kind != "other" {

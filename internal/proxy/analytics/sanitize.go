@@ -113,6 +113,36 @@ func ParseUTM(rawQuery string) UTM {
 // when it names no host or names the visited site itself (host is the normalized request
 // host, site the configured domain key). A path never survives, since it can carry PII.
 func SanitizeReferrer(referer, host, site string) string {
+	ref := referrerHost(referer)
+	if ref == host || ref == site {
+		return ""
+	}
+	return ref
+}
+
+// SelfReferrer is the 404 referrer of a link on the site itself (§9.6 amendment): a broken
+// internal link is the one the owner can fix, so it must not read as direct traffic.
+const SelfReferrer = "self"
+
+// NotFoundReferrer is SanitizeReferrer for the 404 pairs: a referrer on the visited site
+// becomes SelfReferrer instead of "". A foreign host literally named "self" becomes "", so
+// the marker stays unambiguous.
+func NotFoundReferrer(referer, host, site string) string {
+	ref := referrerHost(referer)
+	switch {
+	case ref == "":
+		return ""
+	case ref == host || ref == site:
+		return SelfReferrer
+	case ref == SelfReferrer:
+		return ""
+	}
+	return ref
+}
+
+// referrerHost returns the lowercased host of a Referer without "www.", or "" when it names
+// none.
+func referrerHost(referer string) string {
 	scheme, rest, ok := strings.Cut(referer, "://")
 	if !ok || !validScheme(scheme) {
 		return ""
@@ -141,11 +171,7 @@ func SanitizeReferrer(referer, host, site string) string {
 			return ""
 		}
 	}
-	rest = strings.TrimPrefix(strings.ToLower(rest), "www.")
-	if rest == "" || rest == host || rest == site {
-		return ""
-	}
-	return rest
+	return strings.TrimPrefix(strings.ToLower(rest), "www.")
 }
 
 // PrimaryLanguage returns the primary subtag of the first Accept-Language entry when it

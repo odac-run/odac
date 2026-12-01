@@ -42,6 +42,10 @@ const (
 
 	// RestPath is the health row of the paths outside a bucket's top (§9.6).
 	RestPath = "*"
+
+	// StatusNoResponse is the health status of a request that ended without one (the
+	// handler died, Record.Status 0), as nginx's "client closed request" (§9.6 amendment).
+	StatusNoResponse = 499
 )
 
 // LatencyBounds are the upper bounds of the health latency histogram (§9.6); the last
@@ -286,11 +290,15 @@ func (c *Collector) Observe(ev *Event) {
 		b = &bucket{key: bucketKey{site: strings.Clone(ev.Site), start: key.start, size: size}, top: ss.Top}
 		c.open[b.key] = b
 	}
-	if rec.Status >= 100 && rec.Status <= 599 {
-		c.addHealth(b, p, rowKey{status: rec.Status, kind: kindOf(rec.ContentType, p)}, rec.Bytes, rec.Duration)
+	status := rec.Status
+	if status == 0 {
+		status = StatusNoResponse
 	}
-	if rec.Status == 404 {
-		c.addNotFound(b, p, SanitizeReferrer(rec.Referer, NormalizeHost(rec.Host), ev.Site))
+	if status >= 100 && status <= 599 {
+		c.addHealth(b, p, rowKey{status: status, kind: kindOf(rec.ContentType, p)}, rec.Bytes, rec.Duration)
+	}
+	if status == 404 && !ev.Agent.Bot {
+		c.addNotFound(b, p, NotFoundReferrer(rec.Referer, NormalizeHost(rec.Host), ev.Site))
 	}
 	if ev.Agent.Bot && ev.Agent.BotName != "" {
 		if b.bots == nil {
