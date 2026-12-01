@@ -117,6 +117,7 @@ type Proxy struct {
 	cache          *CacheManager     // Smart adaptive asset cache
 	clientAuth     atomic.Pointer[clientAuthTable]
 	domains        map[string]config.Website
+	domainLabels   int         // most labels of any domains key, a "*." counted; under mu
 	hints          *HintsStore // 103 Early Hints engine
 	http3Available atomic.Bool
 	liveAuth       map[*liveClientAuth]struct{}
@@ -267,6 +268,7 @@ func (p *Proxy) UpdateConfig(domains map[string]config.Website, globalSSL *confi
 	p.sockets.update(domains)
 	p.mu.Lock()
 	p.domains = domains
+	p.domainLabels = maxLabels(domains)
 	p.globalSSL = globalSSL
 	p.sslCache = make(map[certID]*tls.Certificate)
 	p.ocspCache = make(map[certID]*ocspCacheEntry) // Clear OCSP cache on config update
@@ -393,15 +395,56 @@ func (p *Proxy) resolveDomain(host string) (config.Website, bool) {
 	return site, ok
 }
 
+// maxHostBytes is the longest DNS name. No record key is longer, so a longer Host is
+// refused before any lookup.
+const maxHostBytes = 253
+
+// maxLabels returns the most labels any key of domains has. A parent with more labels
+// than that cannot be a key, nor can its "*." form.
+func maxLabels(domains map[string]config.Website) int {
+	n := 0
+	for k := range domains {
+		n = max(n, strings.Count(k, ".")+1)
+	}
+	return n
+}
+
 // lookupDomain is resolveDomain that also names the record it matched. p.mu must be held.
+//
+// It runs on every request with a Host the client chose, so it is linear in the host: the
+// host is capped at maxHostBytes, parents are substrings rather than joined copies, and the
+// walk starts at the first parent short enough to be a key. A 32 KB Host of single-letter
+// labels used to cost tens of thousands of joins before the request was refused.
 func (p *Proxy) lookupDomain(host string) (string, config.Website, bool) {
+	if len(host) > maxHostBytes {
+		return "", config.Website{}, false
+	}
 	if site, ok := p.domains[host]; ok {
 		return host, site, true
 	}
 
-	parts := strings.Split(host, ".")
-	for i := 1; i < len(parts); i++ {
-		parent := strings.Join(parts[i:], ".")
+	if p.domainLabels == 0 {
+		return "", config.Website{}, false
+	}
+	// Parent i (1-based) is host after its i-th dot and has labels-i labels.
+	labels := strings.Count(host, ".") + 1
+	i, rest := 1, host
+	if first := labels - p.domainLabels; first > 1 {
+		// The first parent worth a lookup is the last domainLabels labels.
+		end := len(host)
+		for range p.domainLabels {
+			end = strings.LastIndexByte(host[:end], '.')
+		}
+		i, rest = first, host[end+1:]
+	} else {
+		dot := strings.IndexByte(host, '.')
+		if dot < 0 {
+			return "", config.Website{}, false
+		}
+		rest = host[dot+1:]
+	}
+	for ; ; i++ {
+		parent := rest
 		// A *.x record exists when x itself is not registered for the same app.
 		// It covers one label, the same reach as its certificate.
 		if i == 1 {
@@ -412,8 +455,12 @@ func (p *Proxy) lookupDomain(host string) (string, config.Website, bool) {
 		if site, ok := p.domains[parent]; ok {
 			return parent, site, true
 		}
+		dot := strings.IndexByte(rest, '.')
+		if dot < 0 {
+			return "", config.Website{}, false
+		}
+		rest = rest[dot+1:]
 	}
-	return "", config.Website{}, false
 }
 
 // Site names the domain record a host routes to, "" when none does. host must be
