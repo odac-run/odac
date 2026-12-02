@@ -35,16 +35,16 @@ Readable paths such as `/blog/2024-annual-report-final`, `/products/abc123` or `
 
 ## What counts as a page view
 
-A page view is a `GET` that ends in a `2xx` HTML page, or in a `304` for a page the browser asked for as a document. Bots never count, and neither does a request made ahead of a click that may never come: a prefetch announced by the browser (`Sec-Purpose`, `Purpose` or the older Firefox `X-Moz` header) or by a library (see below).
+A page view is a `GET` that ends in a `2xx` HTML page, or in a `304` for a page the browser asked for as a document. Bots never count, and neither does a prefetch the browser makes on its own (`Sec-Purpose`, `Purpose` or the older Firefox `X-Moz` header), which can fetch every link of a page. Where a library prefetches a page and the click then uses that response, ODAC counts the prefetch, since the click itself never reaches the server: a few hovers that are not clicked are counted rather than losing real visits.
 
 Many sites change pages without a full page load. When the next page still arrives as HTML, it is counted like any other page. Some libraries mark their requests, and ODAC uses those marks:
 
 | Library | Counted | Not counted |
 |---|---|---|
 | ODAC framework (`Odac.load`) | In-site navigations, which arrive as JSON | Lazy parts and token refreshes. A navigation that changes the page layout is counted once, by the full page load that follows |
-| Inertia | Page visits | Partial reloads (`only`, `except`), prefetches, and reloads or polls of the page already shown. A visit is recognized as such by its `Referer`, so with a `Referrer-Policy` of `no-referrer` Inertia visits are not counted |
-| htmx | Boosted links and forms (`hx-boost`), back navigations restored from the server | Requests that swap part of a page, and preloads of the htmx 2 preload extension |
-| Hotwire Turbo | Turbo Drive visits | Turbo Frame requests and Turbo's prefetch on hover. A click on a link Turbo already prefetched is not seen again, so on a desktop most Turbo Drive visits after the first page are not counted |
+| Inertia | Page visits, including prefetched ones: a click on a prefetched link uses that response, so the prefetch is counted in its place, and a prefetch that is never clicked (on hover, or on mount with `prefetch="mount"`) is counted too | Partial reloads (`only`, `except`), and reloads or polls of the page already shown. A visit is recognized as such by its `Referer`, so with a `Referrer-Policy` of `no-referrer` Inertia visits are not counted |
+| htmx | Boosted links and forms (`hx-boost`), back navigations restored from the server | Requests that swap part of a page, and preloads of the htmx 2 preload extension (the click sends its own request, which is the one counted) |
+| Hotwire Turbo | Turbo Drive visits, including Turbo's prefetch on hover: a click on a prefetched link uses that response, so the prefetch is counted in its place. A link hovered for a moment but not clicked is counted too, and so is a link marked `data-turbo-preload`, which is fetched on page load and fetched again when clicked | Turbo Frame requests |
 | Next.js | The first page load | App Router navigations (`RSC` requests): a navigation, a prefetch and a `router.refresh()` look the same to the server, and a navigation to a prefetched page may send no request at all |
 | Livewire (`wire:navigate`), Swup, Barba.js, Astro view transitions, Unpoly, pjax, Turbolinks | Every page they fetch as HTML | Nothing can be told apart: their prefetches and, for Unpoly, fragment updates and polls are counted too |
 
