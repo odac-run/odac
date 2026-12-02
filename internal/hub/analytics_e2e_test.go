@@ -464,6 +464,20 @@ func checkBatch(t *testing.T, body []byte, started, ended time.Time) {
 		})
 	}
 
+	// Live samples (D24): every request but the 2xx script, at its end time.
+	for _, row := range got["live"].([]any) {
+		m := row.(map[string]any)
+		if ts := int64(m["t"].(float64)); ts < startMS || ts > endMS {
+			t.Errorf("live t %d outside [%d, %d]", ts, startMS, endMS)
+		}
+		m["t"] = 0.0
+	}
+	slices.SortFunc(got["live"].([]any), func(a, b any) int {
+		ka, _ := json.Marshal(a)
+		kb, _ := json.Marshal(b)
+		return bytes.Compare(ka, kb)
+	})
+
 	pageview := func(site, path, referrer, utmSource, utmCampaign string) map[string]any {
 		return map[string]any{
 			"t": 0.0, "site": site, "path": path, "referrer": referrer,
@@ -477,6 +491,12 @@ func checkBatch(t *testing.T, body []byte, started, ended time.Time) {
 		return map[string]any{
 			"t": 0.0, "bucket": 60.0, "site": site, "path": path, "status": status, "kind": kind,
 			"count": 1.0, "bytes": 0.0, "duration_ms": 0.0, "latency": nil,
+		}
+	}
+	live := func(site, path string, status float64, kind string, bot bool) map[string]any {
+		return map[string]any{
+			"t": 0.0, "site": site, "path": path, "status": status, "kind": kind, "bot": bot,
+			"country": "", "region": "", "city": "",
 		}
 	}
 	want := map[string]any{
@@ -505,6 +525,17 @@ func checkBatch(t *testing.T, body []byte, started, ended time.Time) {
 		),
 		"bots": []any{map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "group": "search", "name": "Googlebot",
 			"path": "/", "status": 200.0, "country": "", "count": 1.0}},
+		"live": sortedJSON(
+			live("shop.test", "/blog/post", 200, "html", false),
+			live("shop.test", "/old", 404, "other", false),
+			live("shop.test", "/reset/:id", 200, "html", false),
+			live("shop.test", "/api/webhook/:id", 404, "other", false),
+			live("shop.test", "/", 200, "html", true),
+			live("shop.test", "/docs/intro", 200, "json", false),
+			live("shop.test", "/changed", 200, "json", false),
+			live("shop.test", "/list", 200, "html", false),
+			live("tun.test", "/welcome", 200, "html", false),
+		),
 		"dropped": map[string]any{"pageviews": 0.0, "health": 0.0},
 	}
 	if !reflect.DeepEqual(got, want) {

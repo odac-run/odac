@@ -25,8 +25,8 @@ func pipeline(t testing.TB, now func() time.Time) (*analytics.Capture, *analytic
 	settings := analytics.NewSettings()
 	settings.Update(map[string]config.Website{"shop.test": {Analytics: &config.WebsiteAnalytics{Bucket: 60}}}, nil)
 	capture := analytics.NewCapture(0)
-	collector := analytics.NewCollector(settings, analytics.CollectorOptions{QueueDropped: capture.Dropped, Now: now})
 	geo := geoip.New(nil)
+	collector := analytics.NewCollector(settings, analytics.CollectorOptions{QueueDropped: capture.Dropped, Now: now, Geo: geo})
 	agg := analytics.NewAggregator(capture, analytics.Deps{
 		Sites:  sites{"shop.test": "shop.test"},
 		Policy: settings,
@@ -162,5 +162,23 @@ func BenchmarkPipelineBot(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		analytics.Process(agg, rec)
+	}
+}
+
+// BenchmarkPipelineLive is the same for a request that is not a pageview but is sampled
+// for the live map (D24): a JSON answer. A sample overwrites a ring slot, so it
+// allocates nothing; drains (as odac-server runs them) empty the ring now and then.
+func BenchmarkPipelineLive(b *testing.B) {
+	_, agg, ctl := pipeline(b, time.Now)
+	rec := benchRecord(firefox)
+	rec.Path = "/api/cart"
+	rec.ContentType = "application/json"
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		analytics.Process(agg, rec)
+		if i++; i%50000 == 0 {
+			ctl.Collector.Drain()
+		}
 	}
 }

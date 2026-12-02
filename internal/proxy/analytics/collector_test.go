@@ -344,7 +344,7 @@ func TestDrainJSONShape(t *testing.T) {
 	if err := c.WriteDrain(&empty); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(empty.String()); got != `{"v":1,"pageviews":[],"health":[],"notfound":[],"bots":[],"dropped":{"pageviews":0,"health":0}}` {
+	if got := strings.TrimSpace(empty.String()); got != `{"v":1,"pageviews":[],"health":[],"notfound":[],"bots":[],"live":[],"dropped":{"pageviews":0,"health":0}}` {
 		t.Fatalf("empty drain %s", got)
 	}
 

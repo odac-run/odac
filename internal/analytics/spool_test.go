@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -376,5 +377,25 @@ func TestSpoolConcurrentWritersAndSender(t *testing.T) {
 	}
 	if total != 50 {
 		t.Fatalf("%d pageviews reached the hub, want 50 exactly once", total)
+	}
+}
+
+func TestSpoolKeepsADrainOfLiveSamplesAlone(t *testing.T) {
+	dir := t.TempDir()
+	s := NewSpool(dir, SpoolOptions{})
+	if err := s.Write(&Raw{Live: []json.RawMessage{live("a.test", 1)}}); err != nil {
+		t.Fatal(err)
+	}
+	files := spoolFiles(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("live-only drain spooled %v", files)
+	}
+	e, ok := parseEntryName(files[0])
+	if !ok || e.pageviews != 0 || e.rows != 0 {
+		t.Fatalf("entry %+v: live samples are not rows", e)
+	}
+	got, err := s.readRaw(files[0])
+	if err != nil || len(got.Live) != 1 {
+		t.Fatalf("spooled %+v, %v", got, err)
 	}
 }

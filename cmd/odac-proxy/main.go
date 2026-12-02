@@ -71,9 +71,9 @@ func main() {
 	// firewall refusals and dropped connections never reach ModifyResponse.
 	capture := analytics.NewCapture(analytics.DefaultQueueSize)
 	analyticsSettings := analytics.NewSettings()
-	collector := analytics.NewCollector(analyticsSettings, analytics.CollectorOptions{QueueDropped: capture.Dropped})
 	geo := geoip.New(log.Printf)
 	geo.Start()
+	collector := analytics.NewCollector(analyticsSettings, analytics.CollectorOptions{QueueDropped: capture.Dropped, Geo: geo})
 	aggregator := analytics.NewAggregator(capture, analytics.Deps{
 		Sites:  prx,
 		Policy: analyticsSettings,

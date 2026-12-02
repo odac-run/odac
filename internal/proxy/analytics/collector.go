@@ -117,6 +117,7 @@ type Batch struct {
 	Health    []HealthRow   `json:"health"`
 	NotFound  []NotFoundRow `json:"notfound"`
 	Bots      []BotRow      `json:"bots"`
+	Live      []Live        `json:"live"`
 	Dropped   Dropped       `json:"dropped"`
 }
 
@@ -133,6 +134,8 @@ type CollectorOptions struct {
 	QueueDropped func() uint64
 	// Now is the clock drains close buckets by (time.Now).
 	Now func() time.Time
+	// Geo locates the live samples when a drain builds them (D24); nil: no location.
+	Geo GeoLocator
 }
 
 type bucketKey struct {
@@ -248,6 +251,7 @@ type Collector struct {
 	maxRows      int
 	queueDropped func() uint64
 	now          func() time.Time
+	geo          GeoLocator
 
 	mu         sync.Mutex
 	open       map[bucketKey]*bucket
@@ -257,6 +261,7 @@ type Collector struct {
 	out        Batch
 	rows       int
 	lastQueued uint64
+	live       liveSet
 }
 
 // NewCollector creates a collector reading per-site settings from sites.
@@ -273,12 +278,16 @@ func NewCollector(sites SiteConfig, opts CollectorOptions) *Collector {
 	if opts.QueueDropped == nil {
 		opts.QueueDropped = func() uint64 { return 0 }
 	}
+	if opts.Geo == nil {
+		opts.Geo = noGeo{}
+	}
 	return &Collector{
 		sites:        sites,
 		maxPageviews: opts.MaxPageviews,
 		maxRows:      opts.MaxRows,
 		queueDropped: opts.QueueDropped,
 		now:          opts.Now,
+		geo:          opts.Geo,
 		open:         map[bucketKey]*bucket{},
 		lastQueued:   opts.QueueDropped(),
 	}
@@ -331,9 +340,13 @@ func (c *Collector) Observe(ev *Event) {
 	// included, so a bot's rows add up to its health traffic and the hub never gets a
 	// status it would reject.
 	if status >= 100 && status <= 599 {
-		c.addHealth(b, p, rowKey{status: status, kind: kindOf(rec.ContentType, p)}, rec.Bytes, rec.Duration)
+		kind := kindOf(rec.ContentType, p)
+		c.addHealth(b, p, rowKey{status: status, kind: kind}, rec.Bytes, rec.Duration)
 		if ev.Agent.Bot && ev.Agent.BotName != "" {
 			c.addBot(b, botKey{ev.Agent.BotGroup, ev.Agent.BotName}, p, status, ev.Country)
+		}
+		if liveCandidate(status, kind) {
+			c.live.add(ev.Site, endMS, p, status, kind, ev.Agent.Bot, ev.Addr)
 		}
 	}
 	if status == 404 && !ev.Agent.Bot {
@@ -621,7 +634,8 @@ func (c *Collector) emitBots(b *bucket) {
 
 // Drain returns everything collected since the previous drain and clears it: pageviews,
 // the rows of every bucket that has ended (open buckets keep counting and come with a
-// later drain) and the drop counters. The slices are never nil, so they encode as [].
+// later drain), the live samples (located here) and the drop counters. The slices are
+// never nil, so they encode as [].
 func (c *Collector) Drain() *Batch {
 	now := c.now().UnixMilli()
 	queued := c.queueDropped()
@@ -633,7 +647,12 @@ func (c *Collector) Drain() *Batch {
 	c.rows = 0
 	b.Dropped.Health += queued - c.lastQueued
 	c.lastQueued = queued
+	samples := c.live.take()
 	c.mu.Unlock()
+
+	// GeoIP runs here, for the kept samples only and outside the lock, so recording
+	// never waits for it; the addresses end with this call.
+	b.Live = locateLive(c.geo, samples)
 
 	b.V = BatchVersion
 	if b.Pageviews == nil {

@@ -19,7 +19,7 @@ const MaxBatchBytes = 4 << 20
 const batchHeadroom = 160
 
 // Dropped counts rows lost on the way (§9.6): pageviews, and health, 404 and bot rows
-// together.
+// together. Live samples are never counted: they are a sample, not a total (D24).
 type Dropped struct {
 	Pageviews uint64 `json:"pageviews"`
 	Health    uint64 `json:"health"`
@@ -39,6 +39,7 @@ type Raw struct {
 	Health    []json.RawMessage `json:"health"`
 	NotFound  []json.RawMessage `json:"notfound"`
 	Bots      []json.RawMessage `json:"bots"`
+	Live      []json.RawMessage `json:"live"`
 	Dropped   Dropped           `json:"dropped"`
 }
 
@@ -59,20 +60,21 @@ func parseRaw(body []byte) (*Raw, error) {
 	return &in.Raw, nil
 }
 
-func (r *Raw) sections() [4]*[]json.RawMessage {
-	return [4]*[]json.RawMessage{&r.Pageviews, &r.Health, &r.NotFound, &r.Bots}
+func (r *Raw) sections() [5]*[]json.RawMessage {
+	return [5]*[]json.RawMessage{&r.Pageviews, &r.Health, &r.NotFound, &r.Bots, &r.Live}
 }
 
-var sectionKeys = [4]string{"pageviews", "health", "notfound", "bots"}
+var sectionKeys = [5]string{"pageviews", "health", "notfound", "bots", "live"}
 
 // rows counts the health, 404 and bot rows, the unit of Dropped.Health.
 func (r *Raw) rows() uint64 {
 	return uint64(len(r.Health) + len(r.NotFound) + len(r.Bots))
 }
 
-// hasRows reports whether r carries any row.
+// hasRows reports whether r carries any row or live sample. A drain of live samples
+// alone (a 300 s bucket still open) is spooled like any other.
 func (r *Raw) hasRows() bool {
-	return len(r.Pageviews) > 0 || r.rows() > 0
+	return len(r.Pageviews) > 0 || r.rows() > 0 || len(r.Live) > 0
 }
 
 // empty reports whether r carries nothing worth a spool entry.
@@ -86,6 +88,7 @@ func (r *Raw) merge(o *Raw) {
 	r.Health = append(r.Health, o.Health...)
 	r.NotFound = append(r.NotFound, o.NotFound...)
 	r.Bots = append(r.Bots, o.Bots...)
+	r.Live = append(r.Live, o.Live...)
 	r.Dropped.add(o.Dropped)
 }
 

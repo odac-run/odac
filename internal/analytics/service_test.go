@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -334,5 +335,23 @@ func waitFor(t *testing.T, cond func() bool) {
 			t.Fatal("condition not reached")
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestDrainCarriesLiveIntoTheBatch pins that the proxy's live samples (D24) reach the
+// hub byte for byte, filtered by site like every other row.
+func TestDrainCarriesLiveIntoTheBatch(t *testing.T) {
+	fx := newFixture(t)
+	fx.configure(`{"v":1,"sites":{"off.test":{"on":false}}}`)
+	fx.proxy.queue(&Raw{Live: []json.RawMessage{live("on.test", 1), live("off.test", 2), live("on.test", 3)}})
+	fx.svc.DrainOnce()
+	got := fx.send()
+	if len(got) != 1 {
+		t.Fatalf("sent %d batches", len(got))
+	}
+	for _, b := range got {
+		if len(b.Live) != 2 || string(b.Live[0]) != string(live("on.test", 1)) || string(b.Live[1]) != string(live("on.test", 3)) {
+			t.Fatalf("live %s", b.Live)
+		}
 	}
 }
