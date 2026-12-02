@@ -107,6 +107,10 @@ type Event struct {
 	Addr     netip.Addr
 	Agent    Agent
 	Pageview *Pageview // nil unless the record is a pageview (§9.1)
+
+	// Country is the GeoIP country of a bot request to a served site (D23), "" for
+	// every human request: a human's location reaches the Sink only inside Pageview.
+	Country string
 }
 
 // Deps are the aggregator's collaborators. A nil field gets a stand-in: no site for
@@ -281,6 +285,10 @@ func (a *Aggregator) process(rec *Record) {
 	ev.Agent = a.deps.Agents.Parse(rec.UserAgent)
 	if ev.Agent.Bot {
 		a.bots.Add(1)
+		if ev.Site != "" {
+			// Country only (D23): a bot row never carries a region, a city or a hash.
+			ev.Country = a.deps.Geo.Locate(ev.Addr).Country
+		}
 	}
 
 	enabled := ev.Site != "" && a.deps.Policy.Pageviews(ev.Site)

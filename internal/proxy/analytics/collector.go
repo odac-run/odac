@@ -30,6 +30,11 @@ const (
 	// maxOpenPaths bounds the distinct paths of every open bucket together.
 	maxOpenPaths = 100_000
 
+	// maxOpenBotCells bounds the (path, status, country) counters of every bot in every
+	// open bucket together. Past it, a request for a new cell is counted in its bot's
+	// RestPath cell, which only (status, country) can multiply.
+	maxOpenBotCells = 100_000
+
 	// maxPairsPerBucket bounds the (path, referrer) pairs one bucket counts for 404s.
 	maxPairsPerBucket = 4096
 
@@ -80,14 +85,20 @@ type NotFoundRow struct {
 	Count    uint64 `json:"count"`
 }
 
-// BotRow counts one named bot's requests to a site in one bucket (§9.6).
+// BotRow counts one named bot's requests to a site in one bucket by path, status and
+// country (§9.6, amendment D23), so the dashboard can filter every bot card by a bot.
+// Path is one of the bot's top paths in the bucket or RestPath; Country is the GeoIP
+// country code or "" (never a region, a city or a visitor hash).
 type BotRow struct {
-	T      int64  `json:"t"`
-	Bucket int    `json:"bucket"`
-	Site   string `json:"site"`
-	Group  string `json:"group"`
-	Name   string `json:"name"`
-	Count  uint64 `json:"count"`
+	T       int64  `json:"t"`
+	Bucket  int    `json:"bucket"`
+	Site    string `json:"site"`
+	Group   string `json:"group"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Status  int    `json:"status"`
+	Country string `json:"country"`
+	Count   uint64 `json:"count"`
 }
 
 // Dropped counts what was lost since the previous drain (§9.6). Health counts lost
@@ -180,13 +191,34 @@ type botKey struct {
 	group, name string
 }
 
+// botCell is one bot counter. Its path is a botPath's own copy or RestPath.
+type botCell struct {
+	path    string
+	status  int
+	country string
+}
+
+type botPath struct {
+	path  string
+	total uint64
+	rank  int // set by emit
+}
+
+// botStats is one bot's traffic in one bucket: per-path totals rank its top paths, the
+// cells carry the counts.
+type botStats struct {
+	paths map[string]*botPath
+	cells map[botCell]uint64
+}
+
 type bucket struct {
 	key   bucketKey
 	top   int
 	paths map[string]*pathStats
 	rest  []healthStats
 	pairs map[pairKey]uint64
-	bots  map[botKey]uint64
+	bots  map[botKey]*botStats
+	cells int // bot cells, counted in Collector.openBotCells
 }
 
 func findRow(rows []healthStats, k rowKey) *healthStats {
@@ -220,6 +252,7 @@ type Collector struct {
 	mu         sync.Mutex
 	open       map[bucketKey]*bucket
 	openPaths  int
+	openCells  int
 	nextSweep  int64
 	out        Batch
 	rows       int
@@ -294,17 +327,17 @@ func (c *Collector) Observe(ev *Event) {
 	if status == 0 {
 		status = StatusNoResponse
 	}
+	// A code outside 100..599 (an app writing 600..999) is counted nowhere, bots
+	// included, so a bot's rows add up to its health traffic and the hub never gets a
+	// status it would reject.
 	if status >= 100 && status <= 599 {
 		c.addHealth(b, p, rowKey{status: status, kind: kindOf(rec.ContentType, p)}, rec.Bytes, rec.Duration)
+		if ev.Agent.Bot && ev.Agent.BotName != "" {
+			c.addBot(b, botKey{ev.Agent.BotGroup, ev.Agent.BotName}, p, status, ev.Country)
+		}
 	}
 	if status == 404 && !ev.Agent.Bot {
 		c.addNotFound(b, p, NotFoundReferrer(rec.Referer, NormalizeHost(rec.Host), ev.Site))
-	}
-	if ev.Agent.Bot && ev.Agent.BotName != "" {
-		if b.bots == nil {
-			b.bots = map[botKey]uint64{}
-		}
-		b.bots[botKey{ev.Agent.BotGroup, ev.Agent.BotName}]++
 	}
 
 	if endMS >= c.nextSweep {
@@ -337,6 +370,49 @@ func (c *Collector) addHealth(b *bucket, p string, k rowKey, bytes int64, d time
 	}
 	ps.total++
 	addRow(&ps.rows, k, bytes, d)
+}
+
+// addBot counts one bot request. A path gets its own cells while the bot has fewer than
+// maxPathsPerBucket paths in the bucket and every open bucket together fewer than
+// maxOpenBotCells cells; otherwise the request goes straight to the bot's RestPath cell
+// of the same status and country, so the bot's total stays exact.
+func (c *Collector) addBot(b *bucket, k botKey, p string, status int, country string) {
+	bs := b.bots[k]
+	if bs == nil {
+		if b.bots == nil {
+			b.bots = map[botKey]*botStats{}
+		}
+		bs = &botStats{cells: map[botCell]uint64{}}
+		b.bots[k] = bs
+	}
+	cell := botCell{path: RestPath, status: status, country: country}
+	room := c.openCells < maxOpenBotCells
+	if bp := bs.paths[p]; bp != nil {
+		bp.total++
+		cell.path = bp.path
+	} else if room && len(bs.paths) < maxPathsPerBucket {
+		if bs.paths == nil {
+			bs.paths = map[string]*botPath{}
+		}
+		bp = &botPath{path: strings.Clone(p), total: 1}
+		bs.paths[bp.path] = bp
+		cell.path = bp.path
+	}
+	if n, ok := bs.cells[cell]; ok {
+		bs.cells[cell] = n + 1
+		return
+	}
+	if cell.path != RestPath && !room {
+		cell.path = RestPath
+		if n, ok := bs.cells[cell]; ok {
+			bs.cells[cell] = n + 1
+			return
+		}
+	}
+	cell.country = strings.Clone(country)
+	bs.cells[cell] = 1
+	b.cells++
+	c.openCells++
 }
 
 func (c *Collector) addNotFound(b *bucket, p, referrer string) {
@@ -375,6 +451,7 @@ func (c *Collector) closeDue(nowMS int64) {
 		if nowMS >= k.start+int64(k.size)*1000+grace {
 			c.emit(b)
 			c.openPaths -= len(b.paths)
+			c.openCells -= b.cells
 			delete(c.open, k)
 		}
 	}
@@ -458,9 +535,86 @@ func (c *Collector) emit(b *bucket) {
 		}
 	}
 
-	for k, n := range b.bots {
-		if c.rowRoom() {
-			c.out.Bots = append(c.out.Bots, BotRow{T: t, Bucket: size, Site: site, Group: k.group, Name: k.name, Count: n})
+	c.emitBots(b)
+}
+
+// emitBots turns a closed bucket's bot counters into rows. Per bot, its top paths by
+// request count (ties by path) keep their own rows and the rest fold into RestPath
+// with status and country kept, so every bot's rows sum to its exact total. Bots go in
+// (group, name) order and each bot's rows by path rank, status and country, so which
+// rows a full buffer drops does not depend on map order.
+func (c *Collector) emitBots(b *bucket) {
+	if len(b.bots) == 0 {
+		return
+	}
+	t, size, site := b.key.start, b.key.size, b.key.site
+	keys := make([]botKey, 0, len(b.bots))
+	for k := range b.bots {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(x, y botKey) int {
+		if c := strings.Compare(x.group, y.group); c != 0 {
+			return c
+		}
+		return strings.Compare(x.name, y.name)
+	})
+	type row struct {
+		botCell
+		rank int
+		n    uint64
+	}
+	var paths []*botPath
+	var rows []row
+	for _, k := range keys {
+		bs := b.bots[k]
+		paths = paths[:0]
+		for _, bp := range bs.paths {
+			paths = append(paths, bp)
+		}
+		slices.SortFunc(paths, func(x, y *botPath) int {
+			if c := cmp.Compare(y.total, x.total); c != 0 {
+				return c
+			}
+			return strings.Compare(x.path, y.path)
+		})
+		for i, bp := range paths {
+			bp.rank = min(i, b.top)
+		}
+		rows = rows[:0]
+		rest := map[botCell]int{} // index into rows
+		for cell, n := range bs.cells {
+			rank := b.top
+			if bp := bs.paths[cell.path]; bp != nil {
+				rank = bp.rank
+			}
+			if rank < b.top {
+				rows = append(rows, row{cell, rank, n})
+				continue
+			}
+			cell.path = RestPath
+			if i, ok := rest[cell]; ok {
+				rows[i].n += n
+				continue
+			}
+			rest[cell] = len(rows)
+			rows = append(rows, row{cell, rank, n})
+		}
+		slices.SortFunc(rows, func(x, y row) int {
+			if c := cmp.Compare(x.rank, y.rank); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(x.status, y.status); c != 0 {
+				return c
+			}
+			return strings.Compare(x.country, y.country)
+		})
+		for _, r := range rows {
+			if c.rowRoom() {
+				c.out.Bots = append(c.out.Bots, BotRow{
+					T: t, Bucket: size, Site: site, Group: k.group, Name: k.name,
+					Path: r.path, Status: r.status, Country: r.country, Count: r.n,
+				})
+			}
 		}
 	}
 }

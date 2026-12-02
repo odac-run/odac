@@ -263,3 +263,39 @@ func FuzzAggregatorProcess(f *testing.F) {
 type sinkFunc func(*Event)
 
 func (f sinkFunc) Observe(ev *Event) { f(ev) }
+
+type countingGeo struct {
+	fakeGeo
+	calls int
+}
+
+func (g *countingGeo) Locate(a netip.Addr) Geo { g.calls++; return g.fakeGeo.Locate(a) }
+
+// TestAggregatorBotCountryOnly checks D23: a bot request to a served site carries its
+// GeoIP country and nothing finer; a human request outside a pageview, and a bot to an
+// unrouted host, cost no lookup and carry no country.
+func TestAggregatorBotCountryOnly(t *testing.T) {
+	geo := &countingGeo{}
+	var got []Event
+	a := NewAggregator(NewCapture(1), Deps{
+		Sites: fakeSites{"shop.test": "shop.test"}, Agents: fakeAgents{}, Geo: geo,
+		Sink: sinkFunc(func(ev *Event) { got = append(got, *ev) }),
+	})
+	process := func(host, ua, ct string) {
+		rec := Record{Method: http.MethodGet, Status: 200, Host: host, Path: "/", RemoteAddr: "198.51.100.9:4000", UserAgent: ua, ContentType: ct}
+		a.process(&rec)
+	}
+	process("shop.test", "testbot/1.0", "text/html")
+	process("shop.test", "Firefox", "text/javascript")
+	process("scanner.test", "testbot/1.0", "text/html")
+	if len(got) != 3 || got[0].Country != "TR" || got[1].Country != "" || got[2].Country != "" {
+		t.Fatalf("countries %q %q %q", got[0].Country, got[1].Country, got[2].Country)
+	}
+	if geo.calls != 1 {
+		t.Fatalf("%d lookups, want 1 (the routed bot)", geo.calls)
+	}
+	process("shop.test", "Firefox", "text/html") // a pageview: its location stays in the Pageview
+	if ev := got[3]; ev.Pageview == nil || ev.Country != "" || geo.calls != 2 {
+		t.Fatalf("pageview event %+v, %d lookups", ev, geo.calls)
+	}
+}

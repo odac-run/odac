@@ -101,7 +101,8 @@ func TestPipeline(t *testing.T) {
 	if second := b.Pageviews[1]; second.Visitor != pv.Visitor || second.Visit != pv.Visit || second.Referrer != "" {
 		t.Fatalf("second pageview not in the same visit: %+v", second)
 	}
-	if len(b.Bots) != 1 || b.Bots[0].Name != "GPTBot" || b.Bots[0].Group != "ai" || b.Bots[0].Bucket != 60 {
+	if len(b.Bots) != 1 || b.Bots[0].Name != "GPTBot" || b.Bots[0].Group != "ai" || b.Bots[0].Bucket != 60 ||
+		b.Bots[0].Path != "/" || b.Bots[0].Status != 200 || b.Bots[0].Country != "" {
 		t.Fatalf("bots %+v", b.Bots)
 	}
 	if len(b.NotFound) != 1 || b.NotFound[0].Path != "/missing" || b.NotFound[0].Referrer != "old.example.org" {
@@ -147,6 +148,17 @@ func BenchmarkPipelineAsset(b *testing.B) {
 	rec := benchRecord(firefox)
 	rec.Path = "/static/app.js"
 	rec.ContentType = "text/javascript"
+	b.ReportAllocs()
+	for b.Loop() {
+		analytics.Process(agg, rec)
+	}
+}
+
+// BenchmarkPipelineBot is the same for a crawler request: UA parse (cached), the bot's
+// GeoIP country (no file) and its bot counter.
+func BenchmarkPipelineBot(b *testing.B) {
+	_, agg, _ := pipeline(b, time.Now)
+	rec := benchRecord("Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)")
 	b.ReportAllocs()
 	for b.Loop() {
 		analytics.Process(agg, rec)

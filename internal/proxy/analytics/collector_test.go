@@ -148,8 +148,8 @@ func TestCollectorNotFoundAndBots(t *testing.T) {
 		t.Fatalf("bots %+v", b.Bots)
 	}
 	for _, r := range b.Bots {
-		ok := r == (BotRow{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Group: "ai", Name: "GPTBot", Count: 2}) ||
-			r == (BotRow{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Group: "seo", Name: "AhrefsBot", Count: 5})
+		ok := r == (BotRow{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Group: "ai", Name: "GPTBot", Path: "/", Status: 200, Count: 2}) ||
+			r == (BotRow{T: t0.UnixMilli(), Bucket: 300, Site: "a.test", Group: "seo", Name: "AhrefsBot", Path: "/wp-login.php", Status: 404, Count: 5})
 		if !ok {
 			t.Fatalf("bot row %+v", r)
 		}
@@ -383,6 +383,20 @@ func TestDrainJSONShape(t *testing.T) {
 	if len(h["latency"].([]any)) != 10 {
 		t.Fatal("latency is not 10 buckets")
 	}
+
+	c.Observe(botEvent("GPTBot", "/x", 200, "US"))
+	out.Reset()
+	c.WriteDrain(&out)
+	if err := json.Unmarshal(out.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	bot := m["bots"].([]any)[0].(map[string]any)
+	if !reflect.DeepEqual(bot, map[string]any{
+		"t": float64(t0.UnixMilli()), "bucket": 300.0, "site": "a.test", "group": "ai", "name": "GPTBot",
+		"path": "/x", "status": 200.0, "country": "US", "count": 1.0,
+	}) {
+		t.Fatalf("bot row %v", bot)
+	}
 }
 
 // TestCollectorConcurrentDrain records from one goroutine (the aggregator) while another
@@ -454,6 +468,192 @@ func TestKindOf(t *testing.T) {
 	for _, tc := range cases {
 		if got := kindOf(tc.ct, tc.path); got != tc.want {
 			t.Errorf("kindOf(%q, %q) = %q, want %q", tc.ct, tc.path, got, tc.want)
+		}
+	}
+}
+
+func botEvent(name, path string, status int, country string) *Event {
+	ev := event("a.test", path, status, t0, time.Millisecond)
+	ev.Agent = Agent{Bot: true, BotGroup: "ai", BotName: name}
+	ev.Country = country
+	return ev
+}
+
+func botRows(t *testing.T, rows []BotRow) map[string]uint64 {
+	t.Helper()
+	got := map[string]uint64{}
+	for _, r := range rows {
+		if r.T != t0.UnixMilli() || r.Bucket != 300 || r.Site != "a.test" || r.Group != "ai" {
+			t.Fatalf("row %+v", r)
+		}
+		k := fmt.Sprintf("%s %s %d %s", r.Name, r.Path, r.Status, r.Country)
+		if _, dup := got[k]; dup {
+			t.Fatalf("row %s twice", k)
+		}
+		got[k] = r.Count
+	}
+	return got
+}
+
+// TestCollectorBotDimensions checks the D23 key: (group, name, path, status, country),
+// a path sanitized as health's, 0 counted as 499 and an impossible code counted nowhere.
+func TestCollectorBotDimensions(t *testing.T) {
+	clock := newClock(t0)
+	c := NewCollector(NewSettings(), CollectorOptions{Now: clock.Now})
+	for _, ev := range []*Event{
+		botEvent("GPTBot", "/a", 200, "US"),
+		botEvent("GPTBot", "/a", 200, "US"),
+		botEvent("GPTBot", "/a", 200, "DE"),
+		botEvent("GPTBot", "/a", 304, "US"),
+		botEvent("GPTBot", "/b", 200, "US"),
+		botEvent("GPTBot", "/reset/550e8400-e29b-41d4-a716-446655440000", 200, ""),
+		botEvent("GPTBot", "/gone", 0, "US"),
+		botEvent("GPTBot", "/odd", 799, "US"),
+		botEvent("ClaudeBot", "/a", 200, "US"),
+		botEvent("", "/a", 200, "US"), // a bot without a name is not counted as one
+	} {
+		c.Observe(ev)
+	}
+	clock.set(t0.Add(time.Hour))
+	b := c.Drain()
+	want := map[string]uint64{
+		"GPTBot /a 200 US": 2, "GPTBot /a 200 DE": 1, "GPTBot /a 304 US": 1, "GPTBot /b 200 US": 1,
+		"GPTBot /reset/:id 200 ": 1, "GPTBot /gone 499 US": 1, "ClaudeBot /a 200 US": 1,
+	}
+	if got := botRows(t, b.Bots); !reflect.DeepEqual(got, want) {
+		t.Fatalf("bot rows %v, want %v", got, want)
+	}
+	for _, r := range b.Health {
+		if r.Status == 799 {
+			t.Fatalf("health counted an impossible code: %+v", r)
+		}
+	}
+}
+
+// TestCollectorBotTopPaths checks the per-bot cap: each bot keeps its own top `top`
+// paths (ties by path), the rest fold into "*" with status and country kept, and every
+// bot's rows add up to its requests.
+func TestCollectorBotTopPaths(t *testing.T) {
+	clock := newClock(t0)
+	sites := settingsFor(map[string]config.Website{"a.test": {Analytics: &config.WebsiteAnalytics{Top: 2}}})
+	c := NewCollector(sites, CollectorOptions{Now: clock.Now})
+	observe := func(name, path string, status int, country string, n int) {
+		for range n {
+			c.Observe(botEvent(name, path, status, country))
+		}
+	}
+	observe("GPTBot", "/a", 200, "US", 5)
+	observe("GPTBot", "/c", 200, "US", 3) // ties with /b, loses by path
+	observe("GPTBot", "/b", 200, "US", 2)
+	observe("GPTBot", "/b", 404, "DE", 1)
+	observe("GPTBot", "/d", 200, "US", 1)
+	observe("GPTBot", "/e", 200, "DE", 2)
+	observe("GPTBot", "/f", 200, "DE", 1)
+	// Another bot ranks its own paths: /x is its top path although GPTBot never asked.
+	observe("ClaudeBot", "/x", 200, "US", 4)
+	observe("ClaudeBot", "/a", 200, "US", 1)
+	observe("ClaudeBot", "/y", 500, "", 1)
+
+	clock.set(t0.Add(time.Hour))
+	b := c.Drain()
+	want := map[string]uint64{
+		"GPTBot /a 200 US": 5, "GPTBot /b 200 US": 2, "GPTBot /b 404 DE": 1,
+		"GPTBot * 200 US": 4, "GPTBot * 200 DE": 3,
+		"ClaudeBot /x 200 US": 4, "ClaudeBot /a 200 US": 1, "ClaudeBot * 500 ": 1,
+	}
+	if got := botRows(t, b.Bots); !reflect.DeepEqual(got, want) {
+		t.Fatalf("bot rows %v, want %v", got, want)
+	}
+	// Deterministic order: bots by (group, name), rows by path rank, status, country.
+	var order []string
+	for _, r := range b.Bots {
+		order = append(order, fmt.Sprintf("%s %s %d %s", r.Name, r.Path, r.Status, r.Country))
+	}
+	wantOrder := []string{
+		"ClaudeBot /x 200 US", "ClaudeBot /a 200 US", "ClaudeBot * 500 ",
+		"GPTBot /a 200 US", "GPTBot /b 200 US", "GPTBot /b 404 DE", "GPTBot * 200 DE", "GPTBot * 200 US",
+	}
+	if !reflect.DeepEqual(order, wantOrder) {
+		t.Fatalf("row order %q, want %q", order, wantOrder)
+	}
+}
+
+// TestCollectorBotBounds checks that an open bucket's bot counters stay bounded: past
+// maxPathsPerBucket paths of one bot, or maxOpenBotCells cells in all, a request goes
+// straight to "*" and the bot's total stays exact.
+func TestCollectorBotBounds(t *testing.T) {
+	clock := newClock(t0)
+	c := NewCollector(NewSettings(), CollectorOptions{Now: clock.Now})
+	const n = maxPathsPerBucket + 100
+	for i := range n {
+		c.Observe(botEvent("GPTBot", fmt.Sprintf("/scan/%d", i), 404, "US"))
+	}
+	bs := c.open[bucketKey{"a.test", t0.UnixMilli(), 300}].bots[botKey{"ai", "GPTBot"}]
+	if len(bs.paths) != maxPathsPerBucket || len(bs.cells) != maxPathsPerBucket+1 || c.openCells != len(bs.cells) {
+		t.Fatalf("%d paths, %d cells, %d open cells", len(bs.paths), len(bs.cells), c.openCells)
+	}
+
+	// The shared cap: no new cell for a known path or a new one, only "*".
+	c.openCells += maxOpenBotCells
+	c.Observe(botEvent("ClaudeBot", "/new", 200, "US"))
+	c.Observe(botEvent("GPTBot", "/scan/0", 200, "DE"))
+	c.Observe(botEvent("GPTBot", "/scan/0", 200, "DE"))
+	c.openCells -= maxOpenBotCells
+
+	clock.set(t0.Add(time.Hour))
+	b := c.Drain()
+	totals := map[string]uint64{}
+	rows := map[string]int{}
+	for _, r := range b.Bots {
+		totals[r.Name] += r.Count
+		rows[r.Name]++
+	}
+	if totals["GPTBot"] != n+2 || totals["ClaudeBot"] != 1 {
+		t.Fatalf("totals %v", totals)
+	}
+	if rows["GPTBot"] != DefaultTop+2 || rows["ClaudeBot"] != 1 || b.Bots[0].Path != RestPath {
+		t.Fatalf("rows %v, first %+v", rows, b.Bots[0])
+	}
+	if c.openCells != 0 || len(c.open) != 0 {
+		t.Fatalf("closed bucket kept: %d cells", c.openCells)
+	}
+}
+
+// TestCollectorBotRowsCount checks that bot rows share MaxRows with health and 404 rows,
+// and that the ones a full buffer drops are counted and always the same ones: the first
+// bot rows go out in rank order.
+func TestCollectorBotRowsCount(t *testing.T) {
+	clock := newClock(t0)
+	for range 5 {
+		c := NewCollector(NewSettings(), CollectorOptions{Now: clock.Now, MaxRows: 4})
+		c.Observe(botEvent("GPTBot", "/a", 200, "US"))
+		c.Observe(botEvent("GPTBot", "/c", 200, "US"))
+		c.Observe(botEvent("GPTBot", "/b", 200, "US"))
+		c.Observe(botEvent("GPTBot", "/b", 200, "US"))
+		clock.set(t0.Add(time.Hour))
+		b := c.Drain()
+		// 3 health rows, then room for one bot row: the bot's top path.
+		if len(b.Health) != 3 || b.Dropped.Health != 2 {
+			t.Fatalf("health %d dropped %d", len(b.Health), b.Dropped.Health)
+		}
+		if len(b.Bots) != 1 || b.Bots[0].Path != "/b" || b.Bots[0].Count != 2 {
+			t.Fatalf("bots %+v", b.Bots)
+		}
+		clock.set(t0)
+	}
+}
+
+// TestCollectorBotOwnsStrings checks that a bot cell keeps copies of its path and
+// country, never strings pointing into a request or a GeoIP record.
+func TestCollectorBotOwnsStrings(t *testing.T) {
+	c := NewCollector(NewSettings(), CollectorOptions{})
+	path := strings.Repeat("/x", 4)
+	country := strings.Repeat("U", 2)
+	c.Observe(botEvent("GPTBot", path, 200, country))
+	bs := c.open[bucketKey{"a.test", t0.UnixMilli(), 300}].bots[botKey{"ai", "GPTBot"}]
+	for cell := range bs.cells {
+		if unsafe.StringData(cell.path) == unsafe.StringData(path) || unsafe.StringData(cell.country) == unsafe.StringData(country) {
+			t.Fatal("bot cell points into the request")
 		}
 	}
 }

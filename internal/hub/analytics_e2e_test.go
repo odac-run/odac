@@ -503,7 +503,8 @@ func checkBatch(t *testing.T, body []byte, started, ended time.Time) {
 			map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "path": "/old", "referrer": "self", "count": 1.0},
 			map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "path": "/api/webhook/:id", "referrer": "", "count": 1.0},
 		),
-		"bots":    []any{map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "group": "search", "name": "Googlebot", "count": 1.0}},
+		"bots": []any{map[string]any{"t": 0.0, "bucket": 60.0, "site": "shop.test", "group": "search", "name": "Googlebot",
+			"path": "/", "status": 200.0, "country": "", "count": 1.0}},
 		"dropped": map[string]any{"pageviews": 0.0, "health": 0.0},
 	}
 	if !reflect.DeepEqual(got, want) {
