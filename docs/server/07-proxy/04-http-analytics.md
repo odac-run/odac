@@ -42,6 +42,18 @@ Readable paths such as `/blog/2024-annual-report-final`, `/products/abc123` or `
 
 This lets the dashboard show, for one crawler or one group, which pages it fetched, what it got back and where it came from. Bots get no visitor hash, never count as pageviews and are left out of the visitor reports.
 
+**Live requests.** For the live map of the dashboard, ODAC keeps a small sample of recent requests: per domain, the newest 50 between two collections (every 10 seconds), and at most 2000 for the whole server. Page assets that loaded fine (scripts, stylesheets, images, fonts, media) are left out; every other request is sampled, and so is any request that failed, assets included. For each sample ODAC keeps:
+
+| Field | What it holds |
+|---|---|
+| Time | When the request ended |
+| Path | The path, cleaned and masked like every other path, without the query string |
+| Status and type | The response status code and the kind of content (HTML, JSON, script, ...) |
+| Bot | Whether the request came from a crawler |
+| Location | Country, region and city, as for a pageview. A crawler's sample has its country only |
+
+The location is looked up when the sample is collected, only for the samples kept; the address used for it stays in the proxy's memory until then and is never sent. A sample has no visitor hash, visit, user agent or referrer, and older samples replaced by newer ones are not reported as lost.
+
 ## What counts as a page view
 
 A page view is a `GET` that ends in a `2xx` HTML page, or in a `304` for a page the browser asked for as a document. Bots never count, and neither does a prefetch the browser makes on its own (`Sec-Purpose`, `Purpose` or the older Firefox `X-Moz` header), which can fetch every link of a page. Where a library prefetches a page and the click then uses that response, ODAC counts the prefetch, since the click itself never reaches the server: a few hovers that are not clicked are counted rather than losing real visits.
@@ -61,7 +73,7 @@ Not counted at all: data requests of SvelteKit (`__data.json`), Remix (`?_data=`
 
 ## What is never collected
 
-- The visitor's IP address. It is used in memory for the location lookup (and, for a crawler, its country) and the visitor hash, then forgotten. It is never written to disk and never leaves your server.
+- The visitor's IP address. It is used in memory for the location lookup (and, for a crawler, its country) and the visitor hash, then forgotten; a live request sample holds it in memory only until its location is looked up at the next collection. It is never written to disk and never leaves your server.
 - The full user agent, cookies, request or response headers and bodies, and any query parameter outside the campaign list above.
 - The daily salt. It is generated on your server, stored only there and replaced at midnight UTC; the old one is overwritten, not archived.
 
