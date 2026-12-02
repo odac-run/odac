@@ -36,19 +36,16 @@ const (
 // Canonical header keys, so a lookup is one map access without canonicalizing again.
 // TestSignalKeysAreCanonical pins them.
 const (
-	// Prefetch markers.
+	// Prefetch markers: requests that fire without a click (page load, viewport) or
+	// whose response a click never uses, so counting them would count every link.
 	//
 	// Sec-Purpose: prefetch, Chromium (third_party/blink/public/common/navigation/
 	// preloading_headers.h at e255065e828c: "prefetch", "prefetch;prerender", ...) and
 	// Firefox since 115 (gecko-dev uriloader/prefetch/nsPrefetchService.cpp, Bug 1836328).
 	keySecPurpose = "Sec-Purpose"
-	// Purpose: prefetch, Inertia prefetching (inertiajs/inertia v3.11.0 and v2.3.29,
-	// packages/core/src/router.ts: visit.headers['Purpose'] = 'prefetch'), and Chromium's
-	// legacy header already in §9.1.
+	// Purpose: prefetch, Chromium's legacy header (already in §9.1). Inertia sends it
+	// too, but its prefetch is excluded only without X-Inertia: see requestSignals.
 	keyPurpose = "Purpose"
-	// X-Sec-Purpose: prefetch, Turbo 8 hover prefetch and data-turbo-preload (hotwired/
-	// turbo v8.0.23, src/observers/link_prefetch_observer.js, src/core/drive/preloader.js).
-	keyXSecPurpose = "X-Sec-Purpose"
 	// X-Moz: prefetch, Firefox before 115 (gecko-dev 5e31225558e0, uriloader/prefetch/
 	// nsPrefetchService.cpp; replaced by Sec-Purpose in 3269fe43a826).
 	keyXMoz = "X-Moz"
@@ -56,9 +53,22 @@ const (
 	// packages/next/src/client/components/app-router-headers.ts).
 	keyNextRouterPrefetch = "Next-Router-Prefetch"
 	// HX-Preloaded: true, the htmx 2 preload extension (bigskysoftware/htmx-extensions
-	// 135823253877, src/preload/preload.js). htmx 4's hx-preload sends no marker and its
-	// prefetch is the request the click uses, so there is nothing to exclude there.
+	// 135823253877, src/preload/preload.js, default trigger mousedown). It throws the
+	// response away (processResponse) and the click sends its own request, which the
+	// browser may answer from its HTTP cache, so counting the preload would count a click
+	// twice. htmx 4's hx-preload sends no marker and its prefetch is the request the
+	// click uses, so it counts once.
 	keyHXPreloaded = "Hx-Preloaded"
+	//
+	// Deliberately not a marker (§9.1a, overcount over undercount): Turbo 8 sends
+	// X-Sec-Purpose: prefetch (hotwired/turbo v8.0.23) on its hover prefetch
+	// (src/observers/link_prefetch_observer.js, after 100 ms of hover), and a click on
+	// that link uses the prefetched response without a request of its own
+	// (#tryToUsePrefetchedRequest). Excluding it lost most desktop Turbo visits; counting
+	// it also counts a hover that is not clicked. data-turbo-preload (src/core/drive/
+	// preloader.js, on page load) sends the same header but only fills the snapshot cache:
+	// the visit still sends its own request (src/core/drive/visit.js issueRequest), so a
+	// preloaded link that is clicked counts twice. No header tells the two apart.
 
 	// Fragment markers.
 	//
@@ -99,9 +109,14 @@ const (
 // for every request: map lookups only, no allocation.
 func requestSignals(h http.Header) Signals {
 	var s Signals
+	inertia := has(h, keyInertia)
+	// An Inertia prefetch (Purpose: prefetch with X-Inertia; inertiajs/inertia v3.11.0
+	// packages/core/src/router.ts) is the response a click on the link uses without a
+	// request of its own (prefetched.ts get/use, called from router.ts sendRequest), so
+	// it is a navigation by the Inertia rule. Link triggers: prefetch (true) is 'hover',
+	// also 'mount' and 'click' (packages/vue3/src/link.ts, packages/react/src/Link.ts).
 	if containsFold(first(h, keySecPurpose), "prefetch") ||
-		containsFold(first(h, keyPurpose), "prefetch") ||
-		containsFold(first(h, keyXSecPurpose), "prefetch") ||
+		!inertia && containsFold(first(h, keyPurpose), "prefetch") ||
 		containsFold(first(h, keyXMoz), "prefetch") ||
 		has(h, keyNextRouterPrefetch) || has(h, keyHXPreloaded) {
 		s |= SignalPrefetch
@@ -113,7 +128,7 @@ func requestSignals(h http.Header) Signals {
 	if first(h, keyOdac) == odacNavigation {
 		s |= SignalOdacAjaxload
 	}
-	if has(h, keyInertia) {
+	if inertia {
 		s |= SignalInertia
 		if has(h, keyInertiaPartialComponent) || has(h, keyInertiaPartialData) || has(h, keyInertiaPartialExcept) {
 			s |= SignalInertiaPartial

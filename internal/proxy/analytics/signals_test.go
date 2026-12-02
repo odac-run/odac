@@ -10,7 +10,7 @@ import (
 
 func TestSignalKeysAreCanonical(t *testing.T) {
 	for _, k := range []string{
-		keySecPurpose, keyPurpose, keyXSecPurpose, keyXMoz, keyNextRouterPrefetch, keyHXPreloaded,
+		keySecPurpose, keyPurpose, keyXMoz, keyNextRouterPrefetch, keyHXPreloaded,
 		keyHXRequest, keyHXBoosted, keyHXHistoryRestore, keyTurboFrame, keyOdac, keyOdacPage,
 		keyInertia, keyInertiaPartialComponent, keyInertiaPartialData, keyInertiaPartialExcept,
 	} {
@@ -62,13 +62,19 @@ func TestSoftNavigationRules(t *testing.T) {
 		// Prefetch markers: never a pageview, whatever else is set.
 		{name: "Sec-Purpose prefetch", ctype: html, req: map[string]string{"Sec-Purpose": "prefetch;prerender"}},
 		{name: "Purpose prefetch", ctype: html, req: map[string]string{"Purpose": "prefetch"}},
-		{name: "Turbo X-Sec-Purpose prefetch", ctype: html, req: map[string]string{"X-Sec-Purpose": "prefetch"}},
+		{name: "Turbo hover prefetch counts by the HTML rule", ctype: html, req: map[string]string{"X-Sec-Purpose": "prefetch"}, want: true},
+		{name: "Turbo prefetch answered with an error", status: http.StatusNotFound, ctype: html, req: map[string]string{"X-Sec-Purpose": "prefetch"}},
+		{name: "Turbo prefetch of a frame", ctype: html, req: map[string]string{"X-Sec-Purpose": "prefetch", "Turbo-Frame": "list"}},
 		{name: "old Firefox X-Moz prefetch", ctype: html, req: map[string]string{"X-Moz": "Prefetch"}},
 		{name: "X-Moz other value", ctype: html, req: map[string]string{"X-Moz": "microsummary"}, want: true},
 		{name: "Next-Router-Prefetch", ctype: html, req: map[string]string{"RSC": "1", "Next-Router-Prefetch": "1"}},
 		{name: "htmx 2 preload", ctype: html, req: map[string]string{"HX-Preloaded": "true"}},
 		{name: "unverified X-Purpose preview is not a rule", ctype: html, req: map[string]string{"X-Purpose": "preview"}, want: true},
-		{name: "Inertia prefetch", ctype: json, req: merge(inertiaReq, map[string]string{"Purpose": "prefetch"}), resp: inertiaResp, referer: from},
+		{name: "Inertia prefetch counts by the Inertia rule", ctype: json, req: merge(inertiaReq, map[string]string{"Purpose": "prefetch"}), resp: inertiaResp, referer: from, want: true},
+		{name: "Inertia prefetch of the current page", ctype: json, req: merge(inertiaReq, map[string]string{"Purpose": "prefetch"}), resp: inertiaResp, referer: "https://shop.test/next"},
+		{name: "Inertia prefetch of a partial reload", ctype: json, req: merge(inertiaReq, map[string]string{"Purpose": "prefetch", "X-Inertia-Partial-Data": "users"}), resp: inertiaResp, referer: from},
+		{name: "Inertia prefetch without the Inertia answer", ctype: html, req: merge(inertiaReq, map[string]string{"Purpose": "prefetch"}), referer: from},
+		{name: "Inertia header with a browser Sec-Purpose prefetch", ctype: json, req: merge(inertiaReq, map[string]string{"Sec-Purpose": "prefetch"}), resp: inertiaResp, referer: from},
 		{name: "ODAC ajaxload with a prefetch marker", ctype: json, req: merge(odacReq, map[string]string{"Sec-Purpose": "prefetch"}), resp: odacResp},
 
 		// Fragments.
