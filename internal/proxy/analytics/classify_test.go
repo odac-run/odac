@@ -39,10 +39,9 @@ func TestIsPageview(t *testing.T) {
 		{"dropped", page(func(r *Record) { r.Status = StatusDropped }), false, true, false},
 		{"no response", page(func(r *Record) { r.Status = 0 }), false, true, false},
 		{"switching protocols", page(func(r *Record) { r.Status = http.StatusSwitchingProtocols }), false, true, false},
-		{"prefetch via Sec-Purpose", page(func(r *Record) { r.SecPurpose = "prefetch" }), false, true, false},
-		{"prerender via Sec-Purpose", page(func(r *Record) { r.SecPurpose = "prefetch;prerender" }), false, true, false},
-		{"prefetch via Purpose", page(func(r *Record) { r.Purpose = "Prefetch" }), false, true, false},
-		{"other Sec-Purpose", page(func(r *Record) { r.SecPurpose = "something" }), false, true, true},
+		{"prefetch", page(func(r *Record) { r.Signals = SignalPrefetch }), false, true, false},
+		{"fragment", page(func(r *Record) { r.Signals = SignalFragment }), false, true, false},
+		{"other signals leave an HTML page alone", page(func(r *Record) { r.Signals = SignalOdacPage | SignalInertiaResponse }), false, true, true},
 		{"304 navigation by Sec-Fetch-Dest", page(func(r *Record) {
 			r.Status, r.ContentType, r.SecFetchDest = http.StatusNotModified, "", "document"
 		}), false, true, true},
@@ -54,11 +53,17 @@ func TestIsPageview(t *testing.T) {
 		}), false, true, false},
 		{"304 without hints", page(func(r *Record) { r.Status = http.StatusNotModified }), false, true, false},
 		{"304 navigation but prefetch", page(func(r *Record) {
-			r.Status, r.SecFetchDest, r.SecPurpose = http.StatusNotModified, "document", "prefetch"
+			r.Status, r.SecFetchDest, r.Signals = http.StatusNotModified, "document", SignalPrefetch
 		}), false, true, false},
 		{"304 navigation by a bot", page(func(r *Record) {
 			r.Status, r.SecFetchDest = http.StatusNotModified, "document"
 		}), true, true, false},
+		{"304 fragment", page(func(r *Record) {
+			r.Status, r.SecFetchDest, r.Accept, r.Signals = http.StatusNotModified, "", "text/html", SignalFragment
+		}), false, true, false},
+		{"304 inertia visit is never counted", page(func(r *Record) {
+			r.Status, r.Accept, r.Signals = http.StatusNotModified, "text/html, application/xhtml+xml", SignalInertia
+		}), false, true, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

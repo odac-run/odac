@@ -59,9 +59,11 @@ type Record struct {
 	AcceptLanguage string
 	SecFetchDest   string
 	Accept         string
-	SecPurpose     string
-	Purpose        string
 	ContentType    string // response Content-Type at the time the final status was written
+
+	// Signals holds the prefetch, fragment and soft navigation headers of the request
+	// and its response (§9.1a), reduced to bits.
+	Signals Signals
 }
 
 // ClientAddr parses the visitor address: a socket address for a direct request, the
@@ -157,8 +159,7 @@ func (c *Capture) serve(w http.ResponseWriter, r *http.Request, next http.Handle
 	rec.AcceptLanguage = first(h, "Accept-Language")
 	rec.SecFetchDest = first(h, "Sec-Fetch-Dest")
 	rec.Accept = first(h, "Accept")
-	rec.SecPurpose = first(h, "Sec-Purpose")
-	rec.Purpose = first(h, "Purpose")
+	rec.Signals = requestSignals(h)
 
 	defer c.finish(cw)
 	next.ServeHTTP(cw, r)
@@ -279,6 +280,8 @@ func (cw *captureWriter) Unwrap() http.ResponseWriter {
 }
 
 func (cw *captureWriter) final(code int) {
+	h := cw.w.Header()
 	cw.rec.Status = code
-	cw.rec.ContentType = first(cw.w.Header(), "Content-Type")
+	cw.rec.ContentType = first(h, "Content-Type")
+	cw.rec.Signals = responseSignals(cw.rec.Signals, h)
 }

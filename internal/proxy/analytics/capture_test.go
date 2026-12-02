@@ -60,7 +60,7 @@ func TestCaptureRecordsRequestAndResponse(t *testing.T) {
 		Status: http.StatusCreated, Bytes: 11, Host: "Shop.Test:8080", Method: http.MethodGet,
 		Path: "/café", RawQuery: "utm_source=x&token=y", RemoteAddr: "[::ffff:198.51.100.9]:5555",
 		UserAgent: "UA/1", Referer: "https://ref.test/", AcceptLanguage: "tr-TR", SecFetchDest: "document",
-		Accept: "text/html", SecPurpose: "prefetch", Purpose: "preview", ContentType: "text/html; charset=utf-8",
+		Accept: "text/html", ContentType: "text/html; charset=utf-8", Signals: SignalPrefetch,
 	}
 	if rec.Start.IsZero() || rec.Duration < 0 {
 		t.Fatalf("timing %v %v", rec.Start, rec.Duration)
