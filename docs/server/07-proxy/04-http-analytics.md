@@ -6,7 +6,7 @@ ODAC measures the traffic of your domains at the proxy, the place every request 
 
 The proxy looks at each request after it has been answered and keeps only coarse, sanitized values.
 
-**Pageviews.** A request counts as a pageview when it is a `GET` that returned an HTML page (or a `304` for a page), did not come from a bot and was not a browser prefetch. For each pageview ODAC keeps:
+**Pageviews.** A request counts as a pageview when it is a `GET` that returned an HTML page (or a `304` for a page), or an in-site navigation of a supported framework, did not come from a bot and was not a prefetch (see [What counts as a page view](#what-counts-as-a-page-view)). For each pageview ODAC keeps:
 
 | Field | What is kept |
 |---|---|
@@ -32,6 +32,23 @@ The proxy looks at each request after it has been answered and keeps only coarse
 Readable paths such as `/blog/2024-annual-report-final`, `/products/abc123` or `/js/jquery.min.js` are kept as they are. ODAC Cloud applies the same rule again when it receives the data.
 
 **Bots.** How many requests known crawlers made, by name and group (search engines, AI crawlers, SEO tools, social previews, monitors). Bots never count as pageviews.
+
+## What counts as a page view
+
+A page view is a `GET` that ends in a `2xx` HTML page, or in a `304` for a page the browser asked for as a document. Bots never count, and neither does a request made ahead of a click that may never come: a prefetch announced by the browser (`Sec-Purpose`, `Purpose` or the older Firefox `X-Moz` header) or by a library (see below).
+
+Many sites change pages without a full page load. When the next page still arrives as HTML, it is counted like any other page. Some libraries mark their requests, and ODAC uses those marks:
+
+| Library | Counted | Not counted |
+|---|---|---|
+| ODAC framework (`Odac.load`) | In-site navigations, which arrive as JSON | Lazy parts and token refreshes. A navigation that changes the page layout is counted once, by the full page load that follows |
+| Inertia | Page visits | Partial reloads (`only`, `except`), prefetches, and reloads or polls of the page already shown. A visit is recognized as such by its `Referer`, so with a `Referrer-Policy` of `no-referrer` Inertia visits are not counted |
+| htmx | Boosted links and forms (`hx-boost`), back navigations restored from the server | Requests that swap part of a page, and preloads of the htmx 2 preload extension |
+| Hotwire Turbo | Turbo Drive visits | Turbo Frame requests and Turbo's prefetch on hover. A click on a link Turbo already prefetched is not seen again, so on a desktop most Turbo Drive visits after the first page are not counted |
+| Next.js | The first page load | App Router navigations (`RSC` requests): a navigation, a prefetch and a `router.refresh()` look the same to the server, and a navigation to a prefetched page may send no request at all |
+| Livewire (`wire:navigate`), Swup, Barba.js, Astro view transitions, Unpoly, pjax, Turbolinks | Every page they fetch as HTML | Nothing can be told apart: their prefetches and, for Unpoly, fragment updates and polls are counted too |
+
+Not counted at all: data requests of SvelteKit (`__data.json`), Remix (`?_data=`), React Router (`.data`) and the Next.js Pages Router (`/_next/data/`), because a navigation, a preload and a revalidation send the same request. Single page apps that change pages without asking the server anything are invisible to the proxy.
 
 ## What is never collected
 
