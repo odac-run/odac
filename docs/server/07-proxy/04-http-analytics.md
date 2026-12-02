@@ -31,7 +31,16 @@ The proxy looks at each request after it has been answered and keeps only coarse
 
 Readable paths such as `/blog/2024-annual-report-final`, `/products/abc123` or `/js/jquery.min.js` are kept as they are. ODAC Cloud applies the same rule again when it receives the data.
 
-**Bots.** How many requests known crawlers made, by name and group (search engines, AI crawlers, SEO tools, social previews, monitors). Bots never count as pageviews.
+**Bots.** How many requests known crawlers made, per domain and per 1 or 5 minute window. For each crawler request ODAC keeps:
+
+| Field | What it holds |
+|---|---|
+| Crawler | Its name and group (search engines, AI crawlers, SEO tools, social previews, monitors) |
+| Path | The path it requested, cleaned and masked like every other path; per crawler, its busiest paths of the window keep their own rows and the rest are summed into one `*` row |
+| Status | The response status code |
+| Country | The country of the crawler's address, from the same local GeoIP database; never a region or a city |
+
+This lets the dashboard show, for one crawler or one group, which pages it fetched, what it got back and where it came from. Bots get no visitor hash, never count as pageviews and are left out of the visitor reports.
 
 ## What counts as a page view
 
@@ -52,7 +61,7 @@ Not counted at all: data requests of SvelteKit (`__data.json`), Remix (`?_data=`
 
 ## What is never collected
 
-- The visitor's IP address. It is used in memory for the location lookup and the visitor hash, then forgotten. It is never written to disk and never leaves your server.
+- The visitor's IP address. It is used in memory for the location lookup (and, for a crawler, its country) and the visitor hash, then forgotten. It is never written to disk and never leaves your server.
 - The full user agent, cookies, request or response headers and bodies, and any query parameter outside the campaign list above.
 - The daily salt. It is generated on your server, stored only there and replaced at midnight UTC; the old one is overwritten, not archived.
 
