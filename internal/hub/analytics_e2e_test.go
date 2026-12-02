@@ -63,6 +63,16 @@ func newE2EStack(t *testing.T) *e2eStack {
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.Header.Get("X-Odac") == "ajaxload":
+			// The ODAC framework's answer to Odac.load: a rendered navigation carries
+			// X-Odac-Page (empty for a page without a name), a skeleton change does not.
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path == "/changed" {
+				io.WriteString(w, `{"skeletonChanged":true}`)
+				return
+			}
+			w.Header().Set("X-Odac-Page", "")
+			io.WriteString(w, `{"output":{}}`)
 		case r.URL.Path == "/old", strings.HasPrefix(r.URL.Path, "/api/webhook/"):
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
@@ -271,6 +281,14 @@ func TestAnalyticsEndToEnd(t *testing.T) {
 		{stack.public, "shop.test", "/api/webhook/" + strings.Repeat("0123456789abcdef", 4), browser, 404},
 		// A crawler: counted as a bot, never a pageview.
 		{stack.public, "shop.test", "/", map[string]string{"User-Agent": e2eBotUA, "Accept": "text/html"}, 200},
+		// ODAC soft navigations (§9.1a): an in-site Odac.load counts, a skeleton change
+		// does not (the full load that follows counts on its own), and neither does an
+		// htmx fragment, although it is a 200 text/html answer.
+		{stack.public, "shop.test", "/docs/intro", with(map[string]string{
+			"X-Odac": "ajaxload", "X-Odac-Load": "content", "Referer": "https://shop.test/blog/post",
+		}), 200},
+		{stack.public, "shop.test", "/changed", with(map[string]string{"X-Odac": "ajaxload"}), 200},
+		{stack.public, "shop.test", "/list", with(map[string]string{"HX-Request": "true", "Accept": "text/html"}), 200},
 		// A tunnel pageview: the visitor address comes from the Cloud's header.
 		{stack.tunnel, "tun.test", "/welcome", with(map[string]string{
 			"Accept": "text/html", proxysig.HeaderRemoteAddress: e2eTunnelIP,
@@ -290,7 +308,7 @@ func TestAnalyticsEndToEnd(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if st := stack.aggregator.Stats(); st.Pageviews != 3 || st.Bots != 1 || st.Dropped != 0 || st.Panics != 0 {
+	if st := stack.aggregator.Stats(); st.Pageviews != 4 || st.Bots != 1 || st.Dropped != 0 || st.Panics != 0 {
 		t.Fatalf("aggregator stats %+v", st)
 	}
 
@@ -466,6 +484,7 @@ func checkBatch(t *testing.T, body []byte, started, ended time.Time) {
 		"pageviews": []any{
 			pageview("shop.test", "/blog/post", "news.ycombinator.com", "hn", "launch"),
 			pageview("shop.test", "/reset/:id", "", "", ""),
+			pageview("shop.test", "/docs/intro", "", "", ""),
 			pageview("tun.test", "/welcome", "", "", ""),
 		},
 		"health": sortedJSON(
@@ -475,6 +494,9 @@ func checkBatch(t *testing.T, body []byte, started, ended time.Time) {
 			health("shop.test", "/reset/:id", 200, "html"),
 			health("shop.test", "/api/webhook/:id", 404, "other"),
 			health("shop.test", "/", 200, "html"),
+			health("shop.test", "/docs/intro", 200, "json"),
+			health("shop.test", "/changed", 200, "json"),
+			health("shop.test", "/list", 200, "html"),
 			health("tun.test", "/welcome", 200, "html"),
 		),
 		"notfound": sortedJSON(
