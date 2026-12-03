@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"odac/internal/netutil"
+	"odac/internal/proxy/analytics"
+	"odac/internal/proxy/analytics/geoip"
+	"odac/internal/proxy/analytics/useragent"
 	"odac/internal/proxy/api"
 	"odac/internal/proxy/config"
 	"odac/internal/proxy/proxy"
@@ -64,10 +67,29 @@ func main() {
 	prx := proxy.NewProxy()
 	prx.SetSocketRoot(os.Getenv("ODAC_BACKEND_SOCKET_DIR"))
 
-	// Stack middleware: Firewall -> Proxy
+	// Analytics sees every answer, so it wraps the firewall: cache hits, redirects,
+	// firewall refusals and dropped connections never reach ModifyResponse.
+	capture := analytics.NewCapture(analytics.DefaultQueueSize)
+	analyticsSettings := analytics.NewSettings()
+	geo := geoip.New(log.Printf)
+	geo.Start()
+	collector := analytics.NewCollector(analyticsSettings, analytics.CollectorOptions{QueueDropped: capture.Dropped, Geo: geo})
+	aggregator := analytics.NewAggregator(capture, analytics.Deps{
+		Sites:  prx,
+		Policy: analyticsSettings,
+		Agents: useragent.New(0),
+		Geo:    geo,
+		Hasher: analytics.NewSalt(proxyStatePath("analytics_salt"), log.Printf),
+		Visits: analytics.NewVisits(0),
+		Sink:   collector,
+	})
+	aggregator.Start()
+	prx.SetCapture(capture)
+
+	// Stack middleware: Capture -> Firewall -> Proxy
 	// We removed timeoutMiddleware because robust timeout handling is now done
 	// via http.Transport (ResponseHeaderTimeout) and http.Server (IdleTimeout, ReadHeaderTimeout).
-	handler := fw.Check(prx)
+	handler := capture.Wrap(fw.Check(prx))
 
 	// Check for Socket Environment Variable
 	socketPath := os.Getenv("ODAC_SOCKET_PATH")
@@ -115,6 +137,7 @@ func main() {
 	readiness := &api.Readiness{}
 
 	apiServer := api.NewServer(prx, fw, readiness)
+	apiServer.SetAnalytics(&analytics.Control{Settings: analyticsSettings, Collector: collector, Geo: geo})
 
 	go func() {
 		if err := netutil.ServeControl(apiListener, apiServer); err != nil {
@@ -284,8 +307,20 @@ func main() {
 
 	// Wait for both shutdowns to complete
 	wg.Wait()
+	aggregator.Stop()
+	geo.Stop()
 
 	log.Println("ODAC Proxy stopped.")
+}
+
+// proxyStatePath names a file in the proxy's state directory (~/.odac/proxy), or "" when
+// there is no home directory, which keeps that state in memory only.
+func proxyStatePath(name string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".odac", "proxy", name)
 }
 
 // loadResetKey is best-effort like the rest of HTTP/3. Without a key the proxy still

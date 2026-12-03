@@ -21,20 +21,21 @@ import (
 // moduleKeys maps each module file (name without .json) to the top-level
 // config keys it owns. Mirrors #moduleMap in core/Config.js.
 var moduleKeys = map[string][]string{
-	"api":      {"api"},
-	"app":      {"apps", "app"},
-	"backup":   {"backup"},
-	"dns":      {"dns"},
-	"domain":   {"domains"},
-	"firewall": {"firewall"},
-	"hub":      {"hub"},
-	"mail":     {"mail"},
-	"mtls":     {"mtls"},
-	"proxy":    {"tunnels"},
-	"server":   {"server"},
-	"service":  {"services"},
-	"ssl":      {"ssl"},
-	"system":   {"swap"},
+	"analytics": {"analytics"},
+	"api":       {"api"},
+	"app":       {"apps", "app"},
+	"backup":    {"backup"},
+	"dns":       {"dns"},
+	"domain":    {"domains"},
+	"firewall":  {"firewall"},
+	"hub":       {"hub"},
+	"mail":      {"mail"},
+	"mtls":      {"mtls"},
+	"proxy":     {"tunnels"},
+	"server":    {"server"},
+	"service":   {"services"},
+	"ssl":       {"ssl"},
+	"system":    {"swap"},
 }
 
 // Store holds the merged in-memory configuration.

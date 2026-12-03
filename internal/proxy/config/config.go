@@ -2,12 +2,30 @@ package config
 
 // Config represents the full configuration payload from Node.js
 type Config struct {
-	Domains  map[string]Website `json:"domains"`
-	Firewall Firewall           `json:"firewall"`
-	Memory   *Memory            `json:"memory,omitempty"`
-	MTLS     *MTLS              `json:"mtls,omitempty"`
-	SSL      *SSL               `json:"ssl"`
-	Tunnels  []Tunnel           `json:"tunnels"`
+	Analytics *Analytics         `json:"analytics,omitempty"`
+	Domains   map[string]Website `json:"domains"`
+	Firewall  Firewall           `json:"firewall"`
+	Memory    *Memory            `json:"memory,omitempty"`
+	MTLS      *MTLS              `json:"mtls,omitempty"`
+	SSL       *SSL               `json:"ssl"`
+	Tunnels   []Tunnel           `json:"tunnels"`
+}
+
+// Analytics is the proxy-wide analytics setting (wire contract §9.4).
+type Analytics struct {
+	// Geo is the absolute path of the GeoIP database odac-server installed; empty (or
+	// missing) leaves locations empty.
+	Geo string `json:"geo"`
+}
+
+// WebsiteAnalytics is one record's analytics setting (wire contract §9.4). A missing
+// block, or a missing field in it, takes the agent default: on, pageviews counted,
+// 300 s health buckets, top 10 paths.
+type WebsiteAnalytics struct {
+	On        *bool `json:"on,omitempty"`
+	Pageviews *bool `json:"pageviews,omitempty"`
+	Bucket    int   `json:"bucket,omitempty"`
+	Top       int   `json:"top,omitempty"`
 }
 
 // MTLS is the client certificate material shared by every record: public CA
@@ -69,6 +87,11 @@ type Tunnel struct {
 
 	// Key signs the connection headers the agent forwards, as Website.Key does.
 	Key string `json:"key,omitempty"`
+
+	// Analytics is the tunnel domain's analytics setting, the same block as
+	// Website.Analytics (wire contract §9.4), so a tunnel-only site gets its plan's
+	// bucket and top too.
+	Analytics *WebsiteAnalytics `json:"analytics,omitempty"`
 }
 
 // Website represents a single site configuration
@@ -91,6 +114,8 @@ type Website struct {
 	// Key signs the connection headers (proxysig). Without it they go unsigned
 	// and an app falls back to trusting its network.
 	Key string `json:"key,omitempty"`
+
+	Analytics *WebsiteAnalytics `json:"analytics,omitempty"`
 }
 
 // Cert represents SSL certificate paths

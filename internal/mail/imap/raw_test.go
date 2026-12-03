@@ -77,7 +77,7 @@ func payload(t *testing.T, out string) string {
 	if idx < 0 {
 		t.Fatalf("malformed response: %q", out)
 	}
-	return strings.TrimSuffix(out[idx+3:], " ")
+	return out[idx+3:]
 }
 
 func TestFetchAttachmentPartFromRawMessage(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -49,6 +50,31 @@ type ClientCertStore interface {
 	CertSnapshot(now time.Time) (mtls.CertSnapshot, error)
 }
 
+// Analytics is what the proxy needs from odac-server's analytics service
+// (internal/analytics): the §9.4 fields of every config push, and one last drain
+// before the proxy stops, since its buffer lives in memory. Site and GeoPath run
+// while the payload is assembled under the config write lock, so they must not
+// take it.
+type Analytics interface {
+	// Site returns a record's analytics block: on, pageviews, bucket, top.
+	Site(domain string) map[string]any
+	// GeoPath is the installed GeoIP database, or "".
+	GeoPath() string
+	// FinalDrain pulls what the proxy buffered before it goes away.
+	FinalDrain()
+}
+
+// ErrAnalyticsUnsupported is DrainAnalytics' answer from a proxy that predates
+// the analytics drain.
+var ErrAnalyticsUnsupported = errors.New("proxy has no analytics drain")
+
+// errProxyDown is DrainAnalytics' answer while no proxy is running.
+var errProxyDown = errors.New("proxy is not running")
+
+// maxDrainBytes bounds one drain answer. The proxy's own caps (65,536 pageviews
+// and 65,536 rows) keep a real one near 40 MB.
+const maxDrainBytes = 256 << 20
+
 // Proxy is the Go port of server/src/Proxy.js: supervises bin/odac-proxy and
 // pushes routing/firewall/tunnel config per contracts/proxy-control.md.
 type Proxy struct {
@@ -68,6 +94,7 @@ type Proxy struct {
 	mu        sync.Mutex
 	active    bool
 	certStore ClientCertStore
+	analytics Analytics
 	tunnels   map[string]Tunnel // by domain; full-replace semantics
 }
 
@@ -124,11 +151,58 @@ func (p *Proxy) Start() {
 }
 
 // Stop ports stop(): SIGTERM the binary, unlink its socket, cancel timers.
+// Analytics drains the proxy first: its buffer is in memory, and an update's
+// outgoing server stops its proxy this way after the handover.
 func (p *Proxy) Stop() {
 	p.mu.Lock()
 	p.active = false
+	a := p.analytics
 	p.mu.Unlock()
+	if a != nil && p.proc.Running() {
+		a.FinalDrain()
+	}
 	p.proc.Stop()
+}
+
+// SetAnalytics connects the analytics service: the payload carries its fields
+// from the next push on, and Stop drains through it.
+func (p *Proxy) SetAnalytics(a Analytics) {
+	p.mu.Lock()
+	p.analytics = a
+	p.mu.Unlock()
+}
+
+// DrainAnalytics returns and clears what the proxy buffered for analytics
+// (GET /analytics/drain, D15), read whole: the proxy has already forgotten it.
+func (p *Proxy) DrainAnalytics() ([]byte, error) {
+	if !p.proc.Running() {
+		return nil, errProxyDown
+	}
+	sock := p.proc.SocketPath()
+	if _, err := os.Stat(sock); err != nil {
+		return nil, errProxyDown
+	}
+	resp, err := socketClient(sock, controlTimeout).Get("http://localhost/analytics/drain")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		io.Copy(io.Discard, resp.Body)
+		return nil, ErrAnalyticsUnsupported
+	}
+	if resp.StatusCode != http.StatusOK {
+		io.Copy(io.Discard, resp.Body)
+		return nil, fmt.Errorf("analytics drain answered %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDrainBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxDrainBytes {
+		return nil, errors.New("analytics drain over the size cap")
+	}
+	return body, nil
 }
 
 // Check runs on the 1s tick: respawn the binary if it is gone.
@@ -512,6 +586,9 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 
 	clientAuthApps := mtls.AppIDs(domains)
 	authKey, _ := p.cfg.Map("api")["auth"].(string)
+	p.mu.Lock()
+	analytics := p.analytics
+	p.mu.Unlock()
 
 	proxyDomains := map[string]any{}
 	for name, rec := range domains {
@@ -556,6 +633,9 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 		if clientAuthApps[fmt.Sprint(record["appId"])] {
 			entry["mtls"] = mtls.DomainPayload(record, appKey)
 		}
+		if analytics != nil {
+			entry["analytics"] = analytics.Site(name)
+		}
 		proxyDomains[name] = entry
 	}
 
@@ -584,6 +664,9 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 		if authKey != "" {
 			entry["key"] = mtls.AppKey(authKey, mtls.AppIdentity(app))
 		}
+		if analytics != nil {
+			entry["analytics"] = analytics.Site(tn.Domain)
+		}
 		tunnels = append(tunnels, entry)
 	}
 
@@ -599,13 +682,17 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 		ssl = v
 	}
 
-	return map[string]any{
+	payload := map[string]any{
 		"domains":  proxyDomains,
 		"firewall": firewall,
 		"memory":   map[string]any{"total": total, "used": used},
 		"ssl":      ssl,
 		"tunnels":  tunnels,
 	}
+	if analytics != nil {
+		payload["analytics"] = map[string]any{"geo": analytics.GeoPath()}
+	}
+	return payload
 }
 
 // tunnelList snapshots the tunnel map, sorted by domain for a deterministic

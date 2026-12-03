@@ -27,6 +27,8 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"odac/internal/mtls"
+	"odac/internal/netutil"
+	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
 	"odac/internal/proxysig"
 )
@@ -115,6 +117,7 @@ type Proxy struct {
 	cache          *CacheManager     // Smart adaptive asset cache
 	clientAuth     atomic.Pointer[clientAuthTable]
 	domains        map[string]config.Website
+	domainLabels   int         // most labels of any domains key, a "*." counted; under mu
 	hints          *HintsStore // 103 Early Hints engine
 	http3Available atomic.Bool
 	liveAuth       map[*liveClientAuth]struct{}
@@ -265,6 +268,7 @@ func (p *Proxy) UpdateConfig(domains map[string]config.Website, globalSSL *confi
 	p.sockets.update(domains)
 	p.mu.Lock()
 	p.domains = domains
+	p.domainLabels = maxLabels(domains)
 	p.globalSSL = globalSSL
 	p.sslCache = make(map[certID]*tls.Certificate)
 	p.ocspCache = make(map[certID]*ocspCacheEntry) // Clear OCSP cache on config update
@@ -387,25 +391,94 @@ func isWebSocketUpgrade(h http.Header) bool {
 }
 
 func (p *Proxy) resolveDomain(host string) (config.Website, bool) {
+	_, site, ok := p.lookupDomain(host)
+	return site, ok
+}
+
+// maxHostBytes is the longest DNS name. No record key is longer, so a longer Host is
+// refused before any lookup.
+const maxHostBytes = 253
+
+// maxLabels returns the most labels any key of domains has. A parent with more labels
+// than that cannot be a key, nor can its "*." form.
+func maxLabels(domains map[string]config.Website) int {
+	n := 0
+	for k := range domains {
+		n = max(n, strings.Count(k, ".")+1)
+	}
+	return n
+}
+
+// lookupDomain is resolveDomain that also names the record it matched. p.mu must be held.
+//
+// It runs on every request with a Host the client chose, so it is linear in the host: the
+// host is capped at maxHostBytes, parents are substrings rather than joined copies, and the
+// walk starts at the first parent short enough to be a key. A 32 KB Host of single-letter
+// labels used to cost tens of thousands of joins before the request was refused.
+func (p *Proxy) lookupDomain(host string) (string, config.Website, bool) {
+	if len(host) > maxHostBytes {
+		return "", config.Website{}, false
+	}
 	if site, ok := p.domains[host]; ok {
-		return site, true
+		return host, site, true
 	}
 
-	parts := strings.Split(host, ".")
-	for i := 1; i < len(parts); i++ {
-		parent := strings.Join(parts[i:], ".")
+	if p.domainLabels == 0 {
+		return "", config.Website{}, false
+	}
+	// Parent i (1-based) is host after its i-th dot and has labels-i labels.
+	labels := strings.Count(host, ".") + 1
+	i, rest := 1, host
+	if first := labels - p.domainLabels; first > 1 {
+		// The first parent worth a lookup is the last domainLabels labels.
+		end := len(host)
+		for range p.domainLabels {
+			end = strings.LastIndexByte(host[:end], '.')
+		}
+		i, rest = first, host[end+1:]
+	} else {
+		dot := strings.IndexByte(host, '.')
+		if dot < 0 {
+			return "", config.Website{}, false
+		}
+		rest = host[dot+1:]
+	}
+	for ; ; i++ {
+		parent := rest
 		// A *.x record exists when x itself is not registered for the same app.
 		// It covers one label, the same reach as its certificate.
 		if i == 1 {
 			if site, ok := p.domains["*."+parent]; ok {
-				return site, true
+				return "*." + parent, site, true
 			}
 		}
 		if site, ok := p.domains[parent]; ok {
-			return site, true
+			return parent, site, true
 		}
+		dot := strings.IndexByte(rest, '.')
+		if dot < 0 {
+			return "", config.Website{}, false
+		}
+		rest = rest[dot+1:]
 	}
-	return config.Website{}, false
+}
+
+// Site names the domain record a host routes to, "" when none does. host must be
+// normalized as ServeHTTP normalizes it (analytics.NormalizeHost). It implements
+// analytics.SiteResolver: analytics attributes a request to the record the proxy
+// routed it by, and resolves it off the request goroutine.
+func (p *Proxy) Site(host string) string {
+	p.mu.RLock()
+	key, _, _ := p.lookupDomain(host)
+	p.mu.RUnlock()
+	return key
+}
+
+// SetCapture makes tunnels connected from now on record their requests in c. The public
+// listeners are wrapped by the caller (Capture.Wrap) instead, around the firewall. Call
+// it before the first UpdateConfig.
+func (p *Proxy) SetCapture(c *analytics.Capture) {
+	p.tunnel.setCapture(c)
 }
 
 // setEdgeHeaders writes the headers that describe this proxy rather than the app, replacing
@@ -671,13 +744,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p.reverseProxy.ServeHTTP(w, r)
 }
 
-// isInterimStatus reports a 1xx response that a final status still follows. ReverseProxy
-// forwards the backend's through WriteHeader, so treating one as final would lose the
-// real status. 101 is excluded because it does end the response.
-func isInterimStatus(code int) bool {
-	return code >= 100 && code < 200 && code != http.StatusSwitchingProtocols
-}
-
 // compressionResponseWriter wraps http.ResponseWriter to handle compression
 type compressionResponseWriter struct {
 	w              http.ResponseWriter
@@ -706,7 +772,7 @@ func (cw *compressionResponseWriter) Header() http.Header {
 }
 
 func (cw *compressionResponseWriter) WriteHeader(code int) {
-	if isInterimStatus(code) {
+	if netutil.IsInterimStatus(code) {
 		cw.w.WriteHeader(code)
 		return
 	}
@@ -1088,7 +1154,7 @@ func (crw *cacheRecordWriter) Header() http.Header {
 }
 
 func (crw *cacheRecordWriter) WriteHeader(code int) {
-	if isInterimStatus(code) {
+	if netutil.IsInterimStatus(code) {
 		crw.w.WriteHeader(code)
 		return
 	}

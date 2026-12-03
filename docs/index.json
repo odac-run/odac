@@ -163,6 +163,10 @@
         {
           "file": "03-app-integration.md",
           "title": "Building an ODAC-Compatible App"
+        },
+        {
+          "file": "04-http-analytics.md",
+          "title": "HTTP Analytics"
         }
       ]
     },

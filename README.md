@@ -13,11 +13,12 @@
 *   🛠️ **Zero-Bloat Architecture:** Engineered for maximum efficiency, leaving almost all system resources for your applications. No external dependencies like Redis, Postgres, Nginx, or Traefik required. Just download and run.
 *   ⚡ **Next-Gen Performance:** Built-in Go Proxy automatically upgrades legacy apps (Node.js, PHP, Python) to HTTP/3 (QUIC) and 0-RTT. Adaptive Smart Cache keeps hot static assets in memory and serves 103 Early Hints before your app even responds. Get instant page loads without changing a single line of code.
 *   🚀 **Zero-Config Deployment:** Push your code, and ODAC handles the build, ports, and reverse proxying automatically.
-*   🔄 **Zero-Downtime Infrastructure:** ODAC updates itself with zero downtime and automatic rollbacks. For your apps, it uses true Blue-Green deployments with TCP Readiness Probes—traffic atomically switches only when your new container is fully booted and listening, ensuring 100% uptime.
+*   🔄 **Zero-Downtime Infrastructure:** ODAC updates itself with zero downtime and automatic rollbacks. For your apps, it uses true Blue-Green deployments with TCP Readiness Probes: traffic atomically switches only when your new container is fully booted and listening, ensuring 100% uptime.
 *   🐳 **Secure Isolation:** Applications run in isolated lightweight containers, preventing "noisy neighbor" issues.
 *   🔒 **Autopilot Security:** Zero-touch SSL generation, auto-renewal, and strict traffic analysis (Replay Attack protection).
 *   📬 **Built-in Mail Server:** A production-ready SMTP/IMAP server included. No need for external email services.
-*   🌐 **Private Cloud Tunnels:** No public IP? No problem. Securely access self-hosted apps behind NAT or firewalls through ODAC Cloud — no port forwarding needed. Tunnels are private by default; only you can access your own apps.
+*   💾 **Built-in Backups & Snapshots:** Encrypted, deduplicated backups to S3, SMB/NFS, WebDAV or another disk, on your schedule and without stopping your apps. Databases are captured through their native dump tools for consistent restores, and automatic snapshots before every deploy, app deletion and ODAC update give you an instant way back.
+*   🌐 **Private Cloud Tunnels:** No public IP? No problem. Securely access self-hosted apps behind NAT or firewalls through ODAC Cloud, no port forwarding needed. Tunnels are private by default; only you can access your own apps.
 
 
 ## 🚀 Quick Start
@@ -66,7 +67,7 @@ Connect your servers to **ODAC Cloud** for a unified dashboard experience. Manag
 *   **Remote Management:** Control your servers from anywhere.
 *   **Real-Time Metrics:** Visualize detailed performance data.
 *   **Multi-Server Aggregation:** Manage your entire fleet in one place.
-*   **Secure Tunnels:** No public IP? No problem. Access self-hosted apps behind NAT, firewalls, or private networks through ODAC Cloud without port forwarding. Tunnels are private by default — only you can access your own apps. ODAC maintains a persistent, multiplexed connection to the cloud and relays traffic directly to your local apps with minimal latency.
+*   **Secure Tunnels:** No public IP? No problem. Access self-hosted apps behind NAT, firewalls, or private networks through ODAC Cloud without port forwarding. Tunnels are private by default: only you can access your own apps. ODAC maintains a persistent, multiplexed connection to the cloud and relays traffic directly to your local apps with minimal latency.
 ## 📚 Documentation
 
 For more detailed information and API reference, please check out our [official documentation website](https://odac.run/docs).

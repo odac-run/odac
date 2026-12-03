@@ -573,34 +573,52 @@ func (c *Connection) cmdFetch(tag, args string, isUID bool) {
 func (c *Connection) writeFetchItems(items string, msg *storage.MessageRow, rv *rawView, isUID bool) {
 	upper := strings.ToUpper(items)
 
+	// RFC 3501 §9 msg-att: items are separated by exactly one space, with none
+	// before the closing paren. A trailing space after the last item made
+	// Apple Mail reject the whole response ("no space character in input").
+	first := true
+	sep := func() {
+		if !first {
+			c.write(" ")
+		}
+		first = false
+	}
+
 	if isUID || strings.Contains(upper, "UID") {
-		c.write(fmt.Sprintf("UID %d ", msg.UID))
+		sep()
+		c.write(fmt.Sprintf("UID %d", msg.UID))
 	}
 	if strings.Contains(upper, "FLAGS") {
+		sep()
 		flags := parseJSONFlags(msg.Flags.String)
-		c.write(fmt.Sprintf("FLAGS (%s) ", strings.Join(flags, " ")))
+		c.write(fmt.Sprintf("FLAGS (%s)", strings.Join(flags, " ")))
 	}
 	if strings.Contains(upper, "INTERNALDATE") {
-		c.write(fmt.Sprintf("INTERNALDATE \"%s\" ", formatInternalDate(msg.Date.String)))
+		sep()
+		c.write(fmt.Sprintf("INTERNALDATE \"%s\"", formatInternalDate(msg.Date.String)))
 	}
 	if strings.Contains(upper, "RFC822.SIZE") || strings.Contains(upper, "RFC822") {
+		sep()
 		// The stored message has a size on disk; only a synthesized body has
 		// to be built to be measured.
 		if rv.available() {
-			c.write(fmt.Sprintf("RFC822.SIZE %d ", rv.octets()))
+			c.write(fmt.Sprintf("RFC822.SIZE %d", rv.octets()))
 		} else {
-			c.write(fmt.Sprintf("RFC822.SIZE %d ", len(buildFullBody(msg))))
+			c.write(fmt.Sprintf("RFC822.SIZE %d", len(buildFullBody(msg))))
 		}
 	}
 	if strings.Contains(upper, "ENVELOPE") {
+		sep()
 		c.writeEnvelope(msg)
 	}
 	if strings.Contains(upper, "BODYSTRUCTURE") {
+		sep()
 		c.writeBodyStructure(msg, rv)
 	}
 
 	// RFC822 full message fetch (not just SIZE)
 	if strings.Contains(upper, "RFC822") && !strings.Contains(upper, "RFC822.SIZE") && !strings.Contains(upper, "RFC822.HEADER") {
+		sep()
 		body := rv.bytesAll()
 		if body == nil {
 			body = []byte(buildFullBody(msg))
@@ -608,10 +626,11 @@ func (c *Connection) writeFetchItems(items string, msg *storage.MessageRow, rv *
 		c.writeLiteral("RFC822", body)
 	}
 
-	// BODY / BODY.PEEK handling — check for BODY[ or BODY.PEEK[ pattern
+	// BODY / BODY.PEEK handling: check for BODY[ or BODY.PEEK[ pattern
 	// to avoid conflict with BODYSTRUCTURE keyword.
 	if strings.Contains(upper, "BODY[") || strings.Contains(upper, "BODY.PEEK[") {
 		for _, sel := range findBodySelectors(items) {
+			sep()
 			c.writeBodySection(sel, msg, rv)
 		}
 	}
@@ -803,7 +822,6 @@ func (c *Connection) writeBodySection(items string, msg *storage.MessageRow, rv 
 func (c *Connection) writeSectionResult(section string, content []byte, hasPartial bool, partialOrigin, partialCount int64) {
 	if !hasPartial {
 		c.writeLiteral(fmt.Sprintf("BODY[%s]", section), content)
-		c.write(" ")
 		return
 	}
 
@@ -821,7 +839,6 @@ func (c *Connection) writeSectionResult(section string, content []byte, hasParti
 
 	// RFC 3501 §7.4.2: response includes BODY[section]<origin> with the origin octet
 	c.writeLiteral(fmt.Sprintf("BODY[%s]<%d>", section, partialOrigin), content)
-	c.write(" ")
 }
 
 // buildFilteredHeaders returns only the requested header fields from the message.
@@ -895,7 +912,7 @@ func (c *Connection) writeEnvelope(msg *storage.MessageRow) {
 
 	// RFC 3501 ENVELOPE: (date subject from sender reply-to to cc bcc in-reply-to message-id)
 	// sender and reply-to default to from if not present
-	c.write(fmt.Sprintf("ENVELOPE (\"%s\" \"%s\" %s %s %s %s NIL NIL NIL \"%s\") ",
+	c.write(fmt.Sprintf("ENVELOPE (\"%s\" \"%s\" %s %s %s %s NIL NIL NIL \"%s\")",
 		date, subject, fromAddrs, fromAddrs, fromAddrs, toAddrs, escapeIMAPString(msg.MessageID.String)))
 }
 
@@ -983,7 +1000,7 @@ func (c *Connection) writeBodyStructure(msg *storage.MessageRow, rv *rawView) {
 	// text parts recovered by the parser.
 	if rv.available() {
 		if tree := rv.parts(); tree != nil {
-			c.write("BODYSTRUCTURE " + tree.BodyStructure(rv.bytesAll()) + " ")
+			c.write("BODYSTRUCTURE " + tree.BodyStructure(rv.bytesAll()))
 			return
 		}
 	}
@@ -1001,9 +1018,9 @@ func (c *Connection) writeBodyStructure(msg *storage.MessageRow, rv *rawView) {
 		htmlSize := len(msg.HTML.String)
 		htmlLines := countLines(msg.HTML.String)
 		boundary := fmt.Sprintf("----=_ODAC_%d", msg.UID)
-		c.write(fmt.Sprintf("BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL)(\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL) \"ALTERNATIVE\" (\"BOUNDARY\" \"%s\") NIL NIL) ", textSize, textLines, htmlSize, htmlLines, boundary))
+		c.write(fmt.Sprintf("BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL)(\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL) \"ALTERNATIVE\" (\"BOUNDARY\" \"%s\") NIL NIL)", textSize, textLines, htmlSize, htmlLines, boundary))
 	} else if hasHTML {
-		c.write(fmt.Sprintf("BODYSTRUCTURE (\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL) ", len(msg.HTML.String), countLines(msg.HTML.String)))
+		c.write(fmt.Sprintf("BODYSTRUCTURE (\"TEXT\" \"HTML\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL)", len(msg.HTML.String), countLines(msg.HTML.String)))
 	} else {
 		size := 0
 		lines := 0
@@ -1011,7 +1028,7 @@ func (c *Connection) writeBodyStructure(msg *storage.MessageRow, rv *rawView) {
 			size = len(msg.Text.String)
 			lines = countLines(msg.Text.String)
 		}
-		c.write(fmt.Sprintf("BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL) ", size, lines))
+		c.write(fmt.Sprintf("BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"8BIT\" %d %d NIL NIL NIL)", size, lines))
 	}
 }
 

@@ -1,0 +1,148 @@
+# Known crawlers and clients, one per line: group|Name|token[,token...]
+# Tokens are lowercase substrings of the User-Agent. The first line that matches wins, so a
+# more specific token goes above a broader one. Groups: ai, search, seo, social, monitor,
+# other (wire contract §9.6). Names are what the bot view shows; they never come from the
+# User-Agent itself.
+
+ai|ChatGPT-User|chatgpt-user
+ai|OAI-SearchBot|oai-searchbot
+ai|GPTBot|gptbot
+ai|Claude-User|claude-user
+ai|Claude-SearchBot|claude-searchbot
+ai|ClaudeBot|claudebot,claude-web,anthropic-ai
+ai|Perplexity-User|perplexity-user
+ai|PerplexityBot|perplexitybot
+ai|Google-Extended|google-extended
+ai|Google-CloudVertexBot|google-cloudvertexbot
+ai|Gemini-Deep-Research|gemini-deep-research
+ai|Applebot-Extended|applebot-extended
+ai|CCBot|ccbot
+ai|Bytespider|bytespider
+ai|Amazonbot|amazonbot
+ai|Meta-ExternalAgent|meta-externalagent
+ai|Meta-ExternalFetcher|meta-externalfetcher
+ai|FacebookBot|facebookbot
+ai|cohere-ai|cohere-ai,cohere-training-data-crawler
+ai|MistralAI-User|mistralai-user
+ai|DuckAssistBot|duckassistbot
+ai|YouBot|youbot
+ai|Diffbot|diffbot
+ai|AI2Bot|ai2bot
+ai|Timpibot|timpibot
+ai|ImagesiftBot|imagesiftbot
+ai|Omgilibot|omgilibot,omgili/
+ai|PanguBot|pangubot
+ai|Kangaroo Bot|kangaroo bot
+ai|img2dataset|img2dataset
+ai|FirecrawlAgent|firecrawlagent
+ai|iAskSpider|iaskspider
+ai|NovaAct|novaact
+
+search|Googlebot|googlebot
+search|Google-InspectionTool|google-inspectiontool
+search|GoogleOther|googleother
+search|Storebot-Google|storebot-google
+search|AdsBot-Google|adsbot-google
+search|Mediapartners-Google|mediapartners-google
+search|APIs-Google|apis-google
+search|FeedFetcher-Google|feedfetcher-google
+search|Google-Safety|google-safety
+search|Bingbot|bingbot,bingpreview,msnbot,adidxbot
+search|Yahoo Slurp|slurp
+search|DuckDuckBot|duckduckbot,duckduckgo-favicons-bot
+search|Baiduspider|baiduspider
+search|YandexBot|yandexbot,yandeximages,yandexvideo,yandexmobilebot,yandexrenderresourcesbot,yandexaccessibilitybot,yandexfavicons
+search|Applebot|applebot
+search|Sogou|sogou web spider,sogou spider
+search|Exabot|exabot
+search|SeznamBot|seznambot
+search|Qwantbot|qwantbot,qwantify
+search|Yeti|naver.me/spd,yeti/
+search|coccocbot|coccocbot
+search|PetalBot|petalbot
+search|MojeekBot|mojeekbot
+search|360Spider|360spider
+search|YisouSpider|yisouspider
+
+seo|AhrefsBot|ahrefsbot,ahrefssiteaudit
+seo|SemrushBot|semrushbot,siteauditbot,semrush
+seo|MJ12bot|mj12bot
+seo|DotBot|dotbot
+seo|rogerbot|rogerbot
+seo|Screaming Frog|screaming frog
+seo|serpstatbot|serpstatbot
+seo|BLEXBot|blexbot
+seo|DataForSeoBot|dataforseobot
+seo|Barkrowler|barkrowler
+seo|SEOkicks|seokicks
+seo|Seekport|seekportbot,seekport crawler
+seo|linkdexbot|linkdexbot
+seo|MegaIndex|megaindex
+seo|SISTRIX|sistrix
+seo|Lumar|deepcrawl,lumar
+seo|Oncrawl|oncrawl
+seo|Botify|botify
+seo|Sitebulb|sitebulb
+
+social|facebookexternalhit|facebookexternalhit,facebookcatalog
+social|Twitterbot|twitterbot
+social|LinkedInBot|linkedinbot
+social|Pinterestbot|pinterestbot,pinterest/0.
+social|Slackbot|slackbot,slack-imgproxy
+social|Discordbot|discordbot
+social|TelegramBot|telegrambot
+social|WhatsApp|whatsapp/
+social|redditbot|redditbot
+social|SkypeUriPreview|skypeuripreview
+social|vkShare|vkshare
+social|Embedly|embedly
+social|Iframely|iframely
+social|Mastodon|mastodon/
+social|Bluesky|cardyb
+social|Google Chat|google-pagerenderer
+
+monitor|UptimeRobot|uptimerobot
+monitor|Pingdom|pingdom
+monitor|StatusCake|statuscake
+monitor|Site24x7|site24x7
+monitor|Better Stack|betteruptime,better uptime,betterstack
+monitor|Uptime Kuma|uptime-kuma,uptime kuma
+monitor|New Relic|newrelicpinger
+monitor|Datadog|datadog
+monitor|Checkly|checkly
+monitor|Freshping|freshping
+monitor|HetrixTools|hetrixtools
+monitor|updown.io|updown.io
+monitor|NodePing|nodeping
+monitor|GTmetrix|gtmetrix
+monitor|Lighthouse|chrome-lighthouse,google page speed
+monitor|Zabbix|zabbix
+monitor|Nagios|check_http,nagios
+monitor|Cloudflare Health Checks|cloudflare-healthchecks
+monitor|ELB-HealthChecker|elb-healthchecker
+monitor|kube-probe|kube-probe
+monitor|GoogleHC|googlehc
+monitor|Prometheus|blackbox exporter,prometheus
+
+other|HeadlessChrome|headlesschrome
+other|PhantomJS|phantomjs
+other|Internet Archive|ia_archiver,archive.org_bot
+other|Censys|censysinspect
+other|zgrab|zgrab
+other|masscan|masscan
+other|Nuclei|nuclei
+other|Nmap|nmap
+other|Expanse|expanse
+other|LeakIX|l9explore,leakix
+other|Scrapy|scrapy
+other|curl|curl/
+other|Wget|wget/
+other|python-requests|python-requests
+other|Python|python-urllib,python-httpx,aiohttp,httpx/
+other|Go-http-client|go-http-client
+other|okhttp|okhttp
+other|Java|java/,apache-httpclient
+other|libwww-perl|libwww-perl
+other|Node.js|node-fetch,axios/,undici
+other|PostmanRuntime|postmanruntime
+other|Guzzle|guzzlehttp

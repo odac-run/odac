@@ -69,6 +69,8 @@ type controlServer struct {
 	configs          chan []byte
 	sslClears        chan []byte
 	ready            atomic.Int32
+	drain            atomic.Pointer[[]byte] // nil: the route is missing (an older proxy)
+	drains           atomic.Int32
 }
 
 func newControlServer(t *testing.T) *controlServer {
@@ -106,6 +108,15 @@ func newControlServer(t *testing.T) *controlServer {
 		body, _ := io.ReadAll(r.Body)
 		cs.sslClears <- body
 		w.Write([]byte("OK"))
+	})
+	mux.HandleFunc("/analytics/drain", func(w http.ResponseWriter, r *http.Request) {
+		body := cs.drain.Load()
+		if body == nil || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		cs.drains.Add(1)
+		w.Write(*body)
 	})
 	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(int(cs.ready.Load()))

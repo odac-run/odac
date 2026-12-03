@@ -325,6 +325,20 @@ func TestHTTP3RestartResetsStaleConnections(t *testing.T) {
 			}
 			defer conn.CloseWithError(0, "")
 
+			// Dial returns before the server has read the client's Finished. Lost with the
+			// socket, it leaves the handshake unconfirmed, and every later datagram leads with
+			// a Handshake packet, which never draws a stateless reset. An answered request
+			// proves the server read it and carries HANDSHAKE_DONE.
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+h3TestHost+"/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := (&http3.Transport{}).NewClientConn(conn).RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+
 			// A crash sends no CONNECTION_CLOSE, closing the socket first keeps it that way.
 			udp.Close()
 			restarted := rebindUDP(t, addr)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"regexp"
@@ -34,10 +35,18 @@ func (r *Readiness) IsReady() bool {
 	return r.HTTP.Load() && r.HTTPS.Load()
 }
 
+// Analytics is the analytics side of the control API: the §9.4 config fields of every
+// push and the buffer odac-server drains (D15).
+type Analytics interface {
+	Configure(cfg *config.Config)
+	WriteDrain(w io.Writer) error
+}
+
 type Server struct {
 	proxy     *proxy.Proxy
 	firewall  *proxy.Firewall
 	readiness *Readiness
+	analytics Analytics
 }
 
 func NewServer(p *proxy.Proxy, f *proxy.Firewall, r *Readiness) *Server {
@@ -164,6 +173,32 @@ func (s *Server) HandleReady(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("not ready"))
 }
 
+// SetAnalytics connects the analytics pipeline. Without it config pushes ignore the
+// analytics fields and /analytics/drain answers 404.
+func (s *Server) SetAnalytics(a Analytics) {
+	s.analytics = a
+}
+
+// HandleAnalyticsDrain returns everything analytics buffered since the previous call and
+// clears it: the analytics.batch body of wire contract §9.6, uncompressed JSON, with the
+// drop counters. odac-server calls it every 10 s; a failed write loses that batch, which
+// the dropped counters cannot see, so the caller must read the whole answer.
+func (s *Server) HandleAnalyticsDrain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.analytics == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := s.analytics.WriteDrain(w); err != nil {
+		log.Printf("[Analytics] Drain write failed: %v", err)
+	}
+}
+
 func (s *Server) HandleConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -179,6 +214,9 @@ func (s *Server) HandleConfig(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Received config update: %d domains, firewall enabled: %v, tunnels: %d", len(cfg.Domains), cfg.Firewall.Enabled, len(cfg.Tunnels))
 
+	if s.analytics != nil {
+		s.analytics.Configure(&cfg)
+	}
 	s.proxy.UpdateClientAuth(cfg.Domains, cfg.MTLS)
 	s.proxy.UpdateConfig(cfg.Domains, cfg.SSL, cfg.Tunnels, cfg.Memory)
 	s.firewall.UpdateConfig(cfg.Firewall)
@@ -211,6 +249,7 @@ func (s *Server) HandleClientCerts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/acme/challenge", s.HandleACMEChallenge)
+	mux.HandleFunc("/analytics/drain", s.HandleAnalyticsDrain)
 	mux.HandleFunc("/cache/purge", s.HandleCachePurge)
 	mux.HandleFunc("/cache/stats", s.HandleCacheStats)
 	mux.HandleFunc("/client-certs", s.HandleClientCerts)

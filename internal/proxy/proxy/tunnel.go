@@ -14,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/hashicorp/yamux"
 
+	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
 	"odac/internal/proxysig"
 )
@@ -43,6 +44,9 @@ type tunnelConn struct {
 	token  string
 	key    string
 	stopCh chan struct{}
+
+	// capture records the tunnel's requests; nil records nothing.
+	capture *analytics.Capture
 
 	// mu guards the live connection against closeTunnel, which runs on the config
 	// goroutine while connect runs on the tunnel's own.
@@ -77,7 +81,15 @@ func (tc *tunnelConn) detach() {
 type TunnelManager struct {
 	conns    map[string]*tunnelConn // domain -> active connection
 	endpoint string                 // tunnelWSURL; a field only so tests can dial a local server
+	capture  *analytics.Capture     // handed to every tunnel connected after setCapture
 	mu       sync.RWMutex
+}
+
+// setCapture makes tunnels created from now on record their requests in c.
+func (tm *TunnelManager) setCapture(c *analytics.Capture) {
+	tm.mu.Lock()
+	tm.capture = c
+	tm.mu.Unlock()
 }
 
 // NewTunnelManager creates a tunnel manager for outbound cloud connections.
@@ -123,12 +135,13 @@ func (tm *TunnelManager) UpdateConfig(tunnels []config.Tunnel) {
 		}
 
 		conn := &tunnelConn{
-			domain: domain,
-			host:   t.Host,
-			port:   t.Port,
-			token:  t.Token,
-			key:    t.Key,
-			stopCh: make(chan struct{}),
+			domain:  domain,
+			host:    t.Host,
+			port:    t.Port,
+			token:   t.Token,
+			key:     t.Key,
+			stopCh:  make(chan struct{}),
+			capture: tm.capture,
 		}
 		tm.conns[domain] = conn
 		go tm.runTunnel(conn)
@@ -240,7 +253,7 @@ func (tm *TunnelManager) connect(tc *tunnelConn) error {
 func serveTunnel(tc *tunnelConn, session net.Listener) {
 	handler, transport := newTunnelProxy(tc)
 	srv := &http.Server{
-		Handler:           handler,
+		Handler:           tc.capture.WrapTunnel(tc.domain, handler),
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		ErrorLog:          log.New(io.Discard, "", 0),
