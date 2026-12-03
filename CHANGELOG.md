@@ -1,3 +1,79 @@
+### ✨ What's New
+
+- **analytics:** add odac-server's analytics service
+- **analytics:** count bots by path, status and country
+- **analytics:** count soft navigations and skip fragment and prefetch requests
+- **analytics:** mask secret-looking path segments before buffering
+- **analytics:** sample live requests for the live map
+- **dataplane:** carry analytics in the proxy payload and drain it
+- **hub:** add the analytics.config, analytics.batch and analytics.ack commands
+- **proxy:** add a hot-swappable GeoIP reader for analytics
+- **proxy:** add analytics capture, pageview classification and sanitization
+- **proxy:** add the daily salt, visitor hash and visit tracker
+- **proxy:** aggregate analytics and serve /analytics/drain
+- **proxy:** apply the analytics contract amendments to the collector
+- **proxy:** capture public and tunnel requests for analytics
+- **proxy:** carry the analytics block on tunnel entries
+- **proxy:** parse user agents and detect bots for analytics
+
+### 📚 Documentation
+
+- **analytics:** describe counted library prefetches
+- **analytics:** describe live request samples
+- **analytics:** describe path secret masking
+- **analytics:** describe the bot path, status and country
+- **analytics:** describe what counts as a page view
+- **analytics:** state the analytics invariants in the scoped rules
+- **proxy:** document HTTP analytics
+- **readme:** add backups and snapshots to key features
+
+### 🛠️ Fixes & Improvements
+
+- **analytics:** count library prefetches that a click reuses
+- **analytics:** recover GeoIP reader panics and bound the spool's send times
+- **appmgr:** close the remaining ways around app.create's scope
+- **appmgr:** keep a user named like its app when renaming hosts
+- **appmgr:** keep privilege and other apps' files out of a restored copy
+- **appmgr:** keep the pulse off an app its create still owns
+- **appmgr:** refuse a switch over an unrecovered marker and hold a re-pull first
+- **appmgr:** remove a green container that never ran and end its log stream
+- **appmgr:** reset a fetch to FETCH_HEAD and keep remotes out of git's options
+- **backup:** bound and pin the reads of another server's files
+- **backup:** bound the path lists a backup result carries
+- **backup:** claim each restored path once and keep root errors
+- **backup:** claim the backup slot before writing the run's state
+- **backup:** end a hanging probe at its time limit
+- **backup:** fix a restored config before it is swapped in, never through a symlink
+- **backup:** give up the holds of a failed rollback and compare the image once held
+- **backup:** judge a Postgres load on every error it printed, in English
+- **backup:** keep an app's database name out of mysqldump's options
+- **backup:** keep ClickHouse queries within one argument and warn about other disks
+- **backup:** keep repository source names out of restore paths
+- **backup:** keep squeezed snapshots out of the index and read the interval as milliseconds
+- **backup:** keep target init out of a run that holds the target
+- **backup:** mask secrets in every error a helper run returns
+- **backup:** mount the target read-only for a run that writes nothing there
+- **backup:** move ClickHouse parts through pinned directories
+- **backup:** never copy a SQLite database through a symlink or FIFO
+- **backup:** postpone a deploy follow-up within the same limit as a run
+- **backup:** read ClickHouse subdirectories through their volume
+- **backup:** record each phase a restore rollback leaves
+- **backup:** refuse a disk target that contains ODAC's own data
+- **backup:** report a load's own failure and close dump and follow streams cleanly
+- **backup:** resolve only the apps directory when planning a restore
+- **hub:** honor plan_suspended and token_invalid disconnects
+- **imap:** correct spacing in FETCH response and update tests
+- **proxy:** ensure early hints are only sent to HTTP/2 and HTTP/3 clients
+- **proxy:** resolve request hosts in linear time
+- **proxy:** strip Unicode format characters from analytics text
+- **ssl:** switch self-signed certificate generation to ECDSA and update tests
+
+
+
+---
+
+Powered by [⚡ ODAC](https://odac.run)
+
 ---
 
 Powered by [⚡ ODAC](https://odac.run)
