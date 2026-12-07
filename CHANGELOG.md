@@ -1,3 +1,7 @@
+---
+
+Powered by [⚡ ODAC](https://odac.run)
+
 ### ✨ What's New
 
 - **analytics:** add odac-server's analytics service
