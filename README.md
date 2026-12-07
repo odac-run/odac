@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://odac.run/assets/img/github/odac/header.png?v=2" alt="ODAC Header">
+  <img src="https://odac.run/assets/img/github/odac/header.png?v=3" alt="ODAC Header">
 </p>
 
 # ⚡ ODAC
@@ -18,6 +18,7 @@
 *   🔒 **Autopilot Security:** Zero-touch SSL generation, auto-renewal, and strict traffic analysis (Replay Attack protection).
 *   📬 **Built-in Mail Server:** A production-ready SMTP/IMAP server included. No need for external email services.
 *   💾 **Built-in Backups & Snapshots:** Encrypted, deduplicated backups to S3, SMB/NFS, WebDAV or another disk, on your schedule and without stopping your apps. Databases are captured through their native dump tools for consistent restores, and automatic snapshots before every deploy, app deletion and ODAC update give you an instant way back.
+*   📊 **Cookieless HTTP Analytics:** Zero-script traffic analytics captured directly at the proxy for ODAC Cloud, with no cookies and no changes to your apps. Tracks pageviews (including soft navigations), HTTP health, 404 reports, crawler activity, and live request samples using local GeoIP lookups and automatic path secret masking; raw IP addresses never leave your server.
 *   🌐 **Private Cloud Tunnels:** No public IP? No problem. Securely access self-hosted apps behind NAT or firewalls through ODAC Cloud, no port forwarding needed. Tunnels are private by default; only you can access your own apps.
 
 
@@ -66,6 +67,7 @@ Connect your servers to **ODAC Cloud** for a unified dashboard experience. Manag
 
 *   **Remote Management:** Control your servers from anywhere.
 *   **Real-Time Metrics:** Visualize detailed performance data.
+*   **HTTP Analytics:** Privacy-first, cookieless analytics measured at the proxy with non-blocking capture. Explore pageviews, response time histograms, status code health, 404s, bot breakdowns, and live traffic maps in the dashboard, backed by per-domain toggles, local GeoIP resolution, and resilient local spooling across updates or disconnects.
 *   **Multi-Server Aggregation:** Manage your entire fleet in one place.
 *   **Secure Tunnels:** No public IP? No problem. Access self-hosted apps behind NAT, firewalls, or private networks through ODAC Cloud without port forwarding. Tunnels are private by default: only you can access your own apps. ODAC maintains a persistent, multiplexed connection to the cloud and relays traffic directly to your local apps with minimal latency.
 ## 📚 Documentation
