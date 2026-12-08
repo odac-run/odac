@@ -26,7 +26,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -34,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"odac/internal/backup/plainfile"
 	"odac/internal/docker"
 )
 
@@ -221,8 +221,9 @@ type Config struct {
 	AvailableMemory func() (int64, error)
 	// LockWait bounds how long a dump waits for a lock; zero means 30s.
 	LockWait time.Duration
-	// RemoveAll removes a directory this server sees; nil means os.RemoveAll.
-	RemoveAll func(string) error
+	// RemoveBelow removes p, a directory this server sees below the trusted
+	// root, never through a symlink; nil means removeBelow.
+	RemoveBelow func(root, p string) error
 }
 
 // DefaultLockWait is how long a dump waits for a lock by default. A
@@ -254,8 +255,8 @@ func NewPlanner(cfg Config) (*Planner, error) {
 	if cfg.LockWait <= 0 {
 		cfg.LockWait = DefaultLockWait
 	}
-	if cfg.RemoveAll == nil {
-		cfg.RemoveAll = os.RemoveAll
+	if cfg.RemoveBelow == nil {
+		cfg.RemoveBelow = removeBelow
 	}
 	return &Planner{cfg: cfg, tools: map[string]toolResult{}}, nil
 }
@@ -350,31 +351,13 @@ func within(p, root string) bool {
 	return p == root || root == "/" || strings.HasPrefix(p, root+"/")
 }
 
-// linkFree refuses a symlink between root and p, both host paths; a part
-// that does not exist yet is no symlink.
-func linkFree(root, p string) error {
+// removeBelow removes p below root without following a symlink on the way.
+func removeBelow(root, p string) error {
 	rel, err := filepath.Rel(root, p)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil {
 		return fmt.Errorf("consistency: %s is not below %s", p, root)
 	}
-	cur := root
-	for _, name := range strings.Split(rel, string(filepath.Separator)) {
-		if name == "." {
-			continue
-		}
-		cur = filepath.Join(cur, name)
-		st, err := os.Lstat(cur)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("consistency: %s is a symlink", cur)
-		}
-	}
-	return nil
+	return plainfile.RemoveAllBelow(root, rel)
 }
 
 func underAny(p string, roots []string) bool {

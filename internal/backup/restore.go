@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"odac/internal/backup/consistency"
+	"odac/internal/backup/plainfile"
 	"odac/internal/backup/proto"
 	"odac/internal/backup/runner"
 	"odac/internal/backup/settings"
@@ -1714,9 +1715,14 @@ func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, 
 	if dv == nil {
 		return fmt.Errorf("backup: ClickHouse's disk %s is not on a volume this restore holds", disk)
 	}
+	// ClickHouse runs and writes the volume: every step below is pinned.
+	clear := func() error {
+		rel, _ := filepath.Rel(sv.trusted(), staging)
+		return plainfile.RemoveAllBelow(sv.trusted(), rel)
+	}
 	store, err := openPinned(sv.trusted(), filepath.Join(staging, "store"))
 	if errors.Is(err, os.ErrNotExist) {
-		return os.RemoveAll(staging)
+		return clear()
 	}
 	if err != nil {
 		return err
@@ -1736,10 +1742,7 @@ func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, 
 	if err := load.Attach(ctx, parts); err != nil {
 		return err
 	}
-	if err := checkPath(sv.trusted(), staging); err != nil {
-		return err
-	}
-	return os.RemoveAll(staging)
+	return clear()
 }
 
 // moveParts moves the parts of one store prefix into their tables'
@@ -1781,16 +1784,12 @@ func (m *Manager) moveTable(ap *appPlan, pre *pinnedDir, uuid, dest string, dv *
 		}
 		return nil
 	}
-	detached := filepath.Join(dest, "detached")
-	if err := ensureDir(dv.trusted(), detached, 0o750); err != nil {
-		return err
-	}
-	table, err := openPinned(dv.trusted(), dest)
+	table, err := makePinned(dv.trusted(), dest, 0o750)
 	if err != nil {
 		return err
 	}
 	defer table.Close()
-	dst, err := table.sub("detached")
+	dst, err := table.make("detached", 0o750)
 	if err != nil {
 		return err
 	}

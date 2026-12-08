@@ -23,3 +23,11 @@ func OpenBelow(root, rel string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// RemoveAllBelow removes rel below root and everything inside it.
+func RemoveAllBelow(root, rel string) error {
+	if !filepath.IsLocal(rel) {
+		return fmt.Errorf("plainfile: %s is not below %s", rel, root)
+	}
+	return os.RemoveAll(filepath.Join(root, rel))
+}

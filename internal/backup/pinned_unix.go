@@ -21,7 +21,15 @@ type pinnedDir struct{ f *os.File }
 const pinnedFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 
 // openPinned opens p, which must be trusted itself or below trusted.
-func openPinned(trusted, p string) (*pinnedDir, error) {
+func openPinned(trusted, p string) (*pinnedDir, error) { return walkPinned(trusted, p, 0) }
+
+// makePinned is openPinned that makes each missing directory on the way
+// with perm.
+func makePinned(trusted, p string, perm os.FileMode) (*pinnedDir, error) {
+	return walkPinned(trusted, p, perm)
+}
+
+func walkPinned(trusted, p string, perm os.FileMode) (*pinnedDir, error) {
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p || !within(p, trusted) {
 		return nil, fmt.Errorf("backup: %s is not below %s", p, trusted)
 	}
@@ -35,7 +43,11 @@ func openPinned(trusted, p string) (*pinnedDir, error) {
 		return d, nil
 	}
 	for _, name := range strings.Split(rel, string(filepath.Separator)) {
-		next, err := d.sub(name)
+		open := d.sub
+		if perm != 0 {
+			open = func(name string) (*pinnedDir, error) { return d.make(name, perm) }
+		}
+		next, err := open(name)
 		d.Close()
 		if err != nil {
 			return nil, err
@@ -59,6 +71,18 @@ func (d *pinnedDir) sub(name string) (*pinnedDir, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return &pinnedDir{f: os.NewFile(uintptr(fd), path)}, nil
+}
+
+// make opens the directory name inside d, making it with perm first when
+// it is missing.
+func (d *pinnedDir) make(name string, perm os.FileMode) (*pinnedDir, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return nil, fmt.Errorf("backup: invalid entry name %q", name)
+	}
+	if err := unix.Mkdirat(int(d.f.Fd()), name, uint32(perm.Perm())); err != nil && !errors.Is(err, unix.EEXIST) {
+		return nil, &os.PathError{Op: "mkdir", Path: filepath.Join(d.f.Name(), name), Err: err}
+	}
+	return d.sub(name)
 }
 
 // names lists d's entries.

@@ -59,8 +59,8 @@ func (e *env) planner(t *testing.T, cfg consistency.Config) *consistency.Planner
 	if cfg.AvailableMemory == nil {
 		cfg.AvailableMemory = func() (int64, error) { return 8 << 30, nil }
 	}
-	if cfg.RemoveAll == nil {
-		cfg.RemoveAll = func(string) error { return nil }
+	if cfg.RemoveBelow == nil {
+		cfg.RemoveBelow = func(string, string) error { return nil }
 	}
 	p, err := consistency.NewPlanner(cfg)
 	if err != nil {
@@ -407,7 +407,7 @@ func TestClickHouse(t *testing.T) {
 
 	a := app(t, db, image, nil, consistency.Volume{Host: "/srv/ch", Container: "/var/lib/clickhouse"})
 	var removed []string
-	p := e.planner(t, consistency.Config{RemoveAll: func(s string) error { removed = append(removed, s); return nil }})
+	p := e.planner(t, consistency.Config{RemoveBelow: func(_, s string) error { removed = append(removed, s); return nil }})
 	pl := mustPlan(t, p, a)
 	if pl.Dump == nil || len(pl.Dirs) < 1 || pl.Dirs[0].Path != "/srv/ch/shadow/odac_run_1" || len(pl.Warnings) != 0 {
 		t.Fatalf("plan %+v", pl)

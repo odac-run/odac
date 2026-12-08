@@ -714,6 +714,11 @@ func (s *Settings) initTarget(ctx context.Context, id string, t *Target, adopt b
 	a.Repo.Owner = owner
 	res, err := s.cfg.Init.Init(ctx, id, a)
 	if err != nil {
+		// A refusal of the manager's own (in_use) is already the answer.
+		var se *Error
+		if errors.As(err, &se) {
+			return nil, se
+		}
 		var pe *proto.Error
 		if errors.As(err, &pe) {
 			switch pe.Code {

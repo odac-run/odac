@@ -428,6 +428,10 @@ func TestConfirmFailures(t *testing.T) {
 	if _, err := fx.s.ConfirmTarget(ctx, p.Token, false); code(err) != CodeUnreachable {
 		t.Fatalf("wrong key: %v", err)
 	}
+	fx.init.fail = &Error{Code: CodeInUse, Message: "busy"}
+	if _, err := fx.s.ConfirmTarget(ctx, p.Token, false); code(err) != CodeInUse {
+		t.Fatalf("busy target: %v", err)
+	}
 	fx.init.fail = errors.New("dial tcp: SECRET-S3-KEY-VALUE refused")
 	p2, _ := fx.s.PrepareTarget(ctx, s3Spec("s3"))
 	_, err = fx.s.ConfirmTarget(ctx, p2.Token, false)

@@ -68,7 +68,7 @@ func newPlanner(t *testing.T, f *fakeProber, avail int64) *Planner {
 	p, err := NewPlanner(Config{
 		Prober:          f,
 		AvailableMemory: func() (int64, error) { return avail, nil },
-		RemoveAll: func(s string) error {
+		RemoveBelow: func(_, s string) error {
 			removed = append(removed, s)
 			return nil
 		},
@@ -494,7 +494,7 @@ func TestClickHouse(t *testing.T) {
 	}}
 	var removed []string
 	p, _ := NewPlanner(Config{Prober: f, AvailableMemory: func() (int64, error) { return 8 << 30, nil },
-		RemoveAll: func(s string) error { removed = append(removed, s); return nil }})
+		RemoveBelow: func(_, s string) error { removed = append(removed, s); return nil }})
 	app := App{
 		Name: "ch", Container: "ch", Image: "clickhouse/clickhouse-server:24.8",
 		Env: map[string]string{"CLICKHOUSE_PASSWORD": "a<b&c"},
@@ -666,19 +666,24 @@ func TestFilesPlanReadsEveryVolume(t *testing.T) {
 	}
 }
 
-func TestLinkFreeRefusesASymlinkBelowTheRoot(t *testing.T) {
+func TestRemoveBelowLeavesWhatASymlinkPointsAt(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	if err := os.Symlink(t.TempDir(), filepath.Join(root, "shadow")); err != nil {
+	root, outside := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(outside, "keep"), []byte("x"), 0o600)
+	os.MkdirAll(filepath.Join(outside, "odac_r1"), 0o700)
+	if err := os.Symlink(outside, filepath.Join(root, "shadow")); err != nil {
 		t.Fatal(err)
 	}
-	if err := linkFree(root, filepath.Join(root, "shadow", "odac_r1")); err == nil {
-		t.Error("a symlinked shadow directory passed")
+	if err := removeBelow(root, filepath.Join(root, "shadow", "odac_r1")); err == nil {
+		t.Error("a removal through a symlinked shadow directory passed")
 	}
-	if err := linkFree(root, filepath.Join(root, "access", "x")); err != nil {
+	if _, err := os.Stat(filepath.Join(outside, "odac_r1")); err != nil {
+		t.Errorf("the removal reached through the symlink: %v", err)
+	}
+	if err := removeBelow(root, filepath.Join(root, "access", "x")); err != nil {
 		t.Errorf("a missing directory: %v", err)
 	}
-	if err := linkFree(root, filepath.Dir(root)); err == nil {
+	if err := removeBelow(root, filepath.Dir(root)); err == nil {
 		t.Error("a path above the root passed")
 	}
 }
@@ -741,7 +746,7 @@ func TestClickHouseWithThousandsOfTablesStaysWithinOneArgument(t *testing.T) {
 		}
 		return "", nil
 	}}
-	p, _ := NewPlanner(Config{Prober: f, AvailableMemory: func() (int64, error) { return 8 << 30, nil }, RemoveAll: func(string) error { return nil }})
+	p, _ := NewPlanner(Config{Prober: f, AvailableMemory: func() (int64, error) { return 8 << 30, nil }, RemoveBelow: func(string, string) error { return nil }})
 	app := App{Name: "ch", Container: "ch", Image: "clickhouse/clickhouse-server:24.8",
 		Env: map[string]string{"CLICKHOUSE_PASSWORD": "pw"}, Volumes: []Volume{{Host: "/app/apps/ch/data", Container: "/var/lib/clickhouse"}}}
 	pl, err := p.Plan(context.Background(), app, "run-1")

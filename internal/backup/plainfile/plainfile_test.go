@@ -37,3 +37,33 @@ func TestReadSmallReadsOnlyASmallRegularFile(t *testing.T) {
 		t.Fatalf("missing: %v", err)
 	}
 }
+
+// TestRemoveAllBelowNeverFollowsASymlink: a container that swaps a
+// directory of the tree for a symlink must not point the removal at the
+// host.
+func TestRemoveAllBelowNeverFollowsASymlink(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(outside, "keep"), []byte("x"), 0o600)
+	os.MkdirAll(filepath.Join(root, "staging", "store", "a"), 0o700)
+	os.WriteFile(filepath.Join(root, "staging", "store", "a", "f"), []byte("x"), 0o600)
+	os.Symlink(outside, filepath.Join(root, "staging", "store", "link"))
+	os.Symlink(outside, filepath.Join(root, "via"))
+	if err := RemoveAllBelow(root, "via/keep"); err == nil {
+		t.Error("a removal through a symlinked directory passed")
+	}
+	if err := RemoveAllBelow(root, "staging"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "staging")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("staging stayed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
+		t.Errorf("the removal reached through the symlink: %v", err)
+	}
+	if err := RemoveAllBelow(root, "missing/dir"); err != nil {
+		t.Errorf("a missing path: %v", err)
+	}
+	if err := RemoveAllBelow(root, "../x"); err == nil {
+		t.Error("a path above the root passed")
+	}
+}
