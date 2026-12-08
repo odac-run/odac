@@ -76,6 +76,13 @@ func diskBytes() (total, free int64) {
 // networkUsage() degrades to 0/0 (see the package comment).
 func netStats() (recv, sent int64, ok bool) { return 0, 0, false }
 
+// hostVirtual: development platform, so virtualization is unknown and
+// system.info omits the field.
+func hostVirtual() (virtual, known bool) { return false, false }
+
+// hostThermalSensors: development platform, no sensors (cpu 0, no disks).
+func hostThermalSensors() thermalSensors { return thermalSensors{} }
+
 func cpuModel() string {
 	if model, err := unix.Sysctl("machdep.cpu.brand_string"); err == nil && model != "" {
 		return model

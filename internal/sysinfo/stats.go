@@ -6,16 +6,20 @@ import (
 	"odac/internal/jscanon"
 )
 
-// cpuTicksFn / netStatsFn are test seams over the platform collectors.
+// cpuTicksFn / netStatsFn / thermalDiscover / virtualProbe are test seams
+// over the platform collectors.
 var (
-	cpuTicksFn = cpuTicks
-	netStatsFn = netStats
+	cpuTicksFn      = cpuTicks
+	netStatsFn      = netStats
+	thermalDiscover = hostThermalSensors
+	virtualProbe    = hostVirtual
 )
 
 // Stats reports live resource utilization for the Hub's system.stats task:
 // CPU load as an integer percent (0-100) plus memory, disk and swap as
 // used/total byte counts, and one entry per accelerator in `gpu` (empty on a
-// host with none; see gpu_stats.go). It mirrors the cpu/memory/disk slice of
+// host with none; see gpu_stats.go) and the CPU package and disk
+// temperatures in `thermal` (see thermal.go). It mirrors the cpu/memory/disk slice of
 // Node's System.status() (getStatus never shipped a caller in Node, so this is the
 // first live use); swap is an ODAC addition surfacing the elastic swap manager
 // (internal/system/swap) for the dashboard.
@@ -60,6 +64,7 @@ func (i *Info) Stats() jscanon.Obj {
 			{K: "used", V: swapUsedKB * 1024},
 			{K: "total", V: swapTotalKB * 1024},
 		}},
+		{K: "thermal", V: i.thermalField()},
 	}
 }
 

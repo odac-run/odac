@@ -24,3 +24,7 @@ func diskBytes() (total, free int64) { return 0, 0 }
 func netStats() (recv, sent int64, ok bool) { return 0, 0, false }
 
 func cpuModel() string { return "unknown" }
+
+func hostVirtual() (virtual, known bool) { return false, false }
+
+func hostThermalSensors() thermalSensors { return thermalSensors{} }
