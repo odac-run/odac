@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -172,6 +173,10 @@ func (m *Manager) Create(caller api.Caller, config any) *api.Result {
 	typ, _ := cfg["type"].(string)
 	if typ == "" {
 		return res(false, __("Missing config type"))
+	}
+	if refusal := appLinkRefusal(caller, cfg); refusal != "" {
+		m.clog.Log("Create: %s", refusal)
+		return res(false, refusal)
 	}
 
 	switch typ {
@@ -590,6 +595,13 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		}
 	}
 
+	// The records this call added: a rollback undoes only these. Another
+	// app with the same template group and name (a stack the Cloud named
+	// before, or another caller's) is not this call's to remove.
+	var created [][2]any
+	ours := func(app map[string]any) bool {
+		return slices.Contains(created, [2]any{app["id"], app["name"]})
+	}
 	deploy := func() error {
 		// Phase 3: pre-generate all environment variables.
 		envMap := map[string]map[string]any{}
@@ -620,7 +632,6 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		}
 
 		// Phase 5: create and start each app in dependency order.
-		var createdNames []string
 		for _, key := range orderedKeys {
 			appDef, _ := templateApps[key].(map[string]any)
 			containerName := nameMap[key]
@@ -691,6 +702,7 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 				m.apps = append(m.apps, app)
 				m.saveAppsLocked()
 			})
+			created = append(created, [2]any{appID, containerName})
 
 			m.hubTrigger("app.list")
 
@@ -703,7 +715,6 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 			}
 			logCtrl.Finalize(true)
 
-			createdNames = append(createdNames, containerName)
 			m.clog.Log("createFromTemplate: %s started successfully", containerName)
 		}
 
@@ -714,12 +725,11 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 	if err := deploy(); err != nil {
 		m.clog.Error("createFromTemplate: Deployment failed, initiating rollback: %s", err.Error())
 
-		// Rollback: stop and remove all partially created template members.
+		// Rollback: stop and remove the members this call created.
 		var rollback []map[string]any
 		m.cfg.View(func() {
 			for _, app := range m.apps {
-				tpl, _ := app["template"].(map[string]any)
-				if tpl != nil && tpl["group"] == baseName && tpl["name"] == recipeName {
+				if ours(app) {
 					rollback = append(rollback, map[string]any{"id": app["id"], "name": app["name"]})
 				}
 			}
@@ -732,8 +742,7 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		m.cfg.Mutate(func() {
 			filtered := m.apps[:0]
 			for _, app := range m.apps {
-				tpl, _ := app["template"].(map[string]any)
-				if tpl != nil && tpl["group"] == baseName && tpl["name"] == recipeName {
+				if ours(app) {
 					continue
 				}
 				filtered = append(filtered, app)

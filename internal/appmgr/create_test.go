@@ -527,6 +527,36 @@ func TestTemplateRollbackOnPartialFailure(t *testing.T) {
 	}
 }
 
+// A failed template removes what it created and nothing else: an app the
+// Cloud names (no generated suffix) shares its group and template name with
+// a stack already running, and that stack must survive.
+func TestTemplateRollbackLeavesAnotherStackOfTheSameName(t *testing.T) {
+	live := map[string]any{"id": float64(1), "name": "wordpress-db", "type": "container", "image": "mysql", "active": true,
+		"template": map[string]any{"group": "wordpress", "name": "wordpress", "role": "db"}}
+	fx := newFixture(t, []any{live})
+	fx.dock.mu.Lock()
+	fx.dock.runErr = func(name string) error {
+		if name == "throwaway-1" {
+			return errTest
+		}
+		return nil
+	}
+	fx.dock.mu.Unlock()
+
+	r := fx.m.Create(api.Operator, map[string]any{"type": "template", "name": "wordpress",
+		"apps": map[string]any{"x": map[string]any{"container": "throwaway-1", "image": "invalid.invalid/none:1"}}})
+	if r.Status {
+		t.Fatal("expected failure")
+	}
+	fx.waitIdle(t)
+	if fx.findApp("wordpress-db") == nil {
+		t.Fatal("the rollback removed a stack it did not create")
+	}
+	if fx.findApp("throwaway-1") != nil {
+		t.Fatal("the failed member stayed")
+	}
+}
+
 func TestTemplateCircularDependency(t *testing.T) {
 	fx := newFixture(t, []any{})
 	fx.setRecipe(map[string]any{
