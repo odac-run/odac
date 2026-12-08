@@ -256,7 +256,7 @@ type DumpSpec struct {
 	Env []string
 	// Stdin is written to the command's stdin, which is then closed. It is
 	// how a credential reaches the dump: nothing the daemon records about
-	// the container holds it.
+	// the container holds it. Past stdinSyncMax it is fed as Input is.
 	Stdin []byte
 	// Input follows Stdin on the command's stdin: the stream a restore
 	// loads into the database. Stdin is closed only once Input has ended
@@ -524,10 +524,22 @@ func (c *Client) StartDump(ctx context.Context, spec DumpSpec) (*Dump, error) {
 	if spec.StderrLines != nil {
 		a.stderr.setKeep(spec.StderrLines)
 	}
-	d := &Dump{attached: a}
-	if len(spec.Stdin) > 0 {
-		_, err := a.hj.Conn.Write(spec.Stdin)
-		if err == nil && spec.Input == nil {
+	d := &Dump{attached: a, source: spec.Input}
+	head, input := spec.Stdin, spec.Input
+	if len(head) > stdinSyncMax {
+		// More than a credential (ClickHouse's schema queries): written
+		// here, before the caller reads the tool's output, it fills every
+		// buffer in between once the tool answers, and never returns.
+		if input == nil {
+			input = bytes.NewReader(head)
+		} else {
+			input = io.MultiReader(bytes.NewReader(head), input)
+		}
+		head = nil
+	}
+	if len(head) > 0 {
+		_, err := a.hj.Conn.Write(head)
+		if err == nil && input == nil {
 			err = a.hj.CloseWrite()
 		}
 		if err != nil {
@@ -535,13 +547,19 @@ func (c *Client) StartDump(ctx context.Context, spec DumpSpec) (*Dump, error) {
 			return nil, fmt.Errorf("backup dump: write stdin: %w", err)
 		}
 	}
-	if spec.Input != nil {
-		d.input = spec.Input
+	if input != nil {
+		d.input = input
 		d.fed = make(chan struct{})
 		go d.feed()
 	}
 	return d, nil
 }
+
+// stdinSyncMax is the most of DumpSpec.Stdin StartDump writes before it
+// returns. Credentials are far below it and far below what the pipe and
+// socket buffers hold with nobody reading; anything longer is fed beside
+// the reader like Input.
+const stdinSyncMax = 16 << 10
 
 // feed copies Input to stdin. Only a stream that ended with io.EOF closes
 // stdin; a failed one kills the container, which then exits non-zero.
@@ -748,7 +766,9 @@ type Dump struct {
 	once sync.Once
 	err  error
 
-	input    io.Reader
+	input io.Reader
+	// source is DumpSpec.Input, which Close closes.
+	source   io.Reader
 	fed      chan struct{}
 	mu       sync.Mutex
 	inputErr error
@@ -821,7 +841,7 @@ func (d *Dump) finish() error {
 func (d *Dump) Close() error {
 	d.Remove()
 	if d.fed != nil {
-		if c, ok := d.input.(io.Closer); ok {
+		if c, ok := d.source.(io.Closer); ok {
 			c.Close()
 		}
 		<-d.fed

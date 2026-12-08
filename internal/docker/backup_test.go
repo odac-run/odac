@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
@@ -260,6 +262,42 @@ func TestDumpContainment(t *testing.T) {
 	}
 	if cfg.OpenStdin {
 		t.Error("a dump has no stdin")
+	}
+}
+
+// A long stdin (ClickHouse's schema queries past chArgMax) is fed beside
+// the reader: written before StartDump returned, it deadlocked once the
+// tool's answers filled the buffers nobody was reading yet.
+func TestDumpLongStdinDoesNotWaitForTheReader(t *testing.T) {
+	f := newFakeAPI()
+	in := bytes.Repeat([]byte("SHOW CREATE TABLE t;\n"), 50000)
+	f.echoStdin = len(in)
+	c := New(f, Options{})
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		d, err := c.StartDump(context.Background(), DumpSpec{Image: "clickhouse", App: "ch", Cmd: []string{"clickhouse-client"}, Stdin: in, Limits: helperLimits()})
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		defer d.Close()
+		out, err := io.ReadAll(d)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if !bytes.Equal(r.out, in) {
+			t.Fatalf("read %d bytes, want %d", len(r.out), len(in))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the dump deadlocked on its own stdin")
 	}
 }
 

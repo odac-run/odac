@@ -43,6 +43,10 @@ type fakeAPI struct {
 	// captureStdin records what is written to an attached stdin.
 	captureStdin bool
 	stdin        map[string][]byte
+	// echoStdin makes an attached container write back to stdout each
+	// chunk of stdin as it reads it, like a client answering queries,
+	// until it has read that many bytes.
+	echoStdin int
 
 	pingErr error
 
@@ -239,7 +243,27 @@ func (f *fakeAPI) ContainerAttach(_ context.Context, id string, o container.Atta
 	server, client := net.Pipe()
 	f.mu.Lock()
 	capture := f.captureStdin && o.Stdin
+	echo := f.echoStdin
 	f.mu.Unlock()
+	if echo > 0 && o.Stdin {
+		go func() {
+			defer server.Close()
+			buf := make([]byte, 32<<10)
+			for read := 0; read < echo; {
+				n, err := server.Read(buf)
+				if n > 0 {
+					read += n
+					if _, werr := server.Write(muxBytes(string(buf[:n]))); werr != nil {
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		return types.NewHijackedResponse(client, ""), nil
+	}
 	if !capture {
 		server.Close()
 		return types.NewHijackedResponse(client, ""), nil
