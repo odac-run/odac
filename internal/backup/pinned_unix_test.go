@@ -102,3 +102,32 @@ func TestReadDefinitionFileRefusesASymlink(t *testing.T) {
 		t.Fatalf("regular definition: %v %v", def, err)
 	}
 }
+
+// TestMakePinnedRefusesASymlinkOnTheWay: ClickHouse's table directory was
+// made by path, so a symlink swapped in between the check and the mkdir
+// made directories on the host.
+func TestMakePinnedRefusesASymlinkOnTheWay(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(root, "store"), 0o700)
+	os.Symlink(outside, filepath.Join(root, "store", "abc"))
+	if d, err := makePinned(root, filepath.Join(root, "store", "abc", "uuid"), 0o750); err == nil {
+		d.Close()
+		t.Fatal("made a directory through a symlink")
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "uuid")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory made outside: %v", err)
+	}
+	d, err := makePinned(root, filepath.Join(root, "store", "def", "uuid"), 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	det, err := d.make("detached", 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+	det.Close()
+	if st, err := os.Lstat(filepath.Join(root, "store", "def", "uuid", "detached")); err != nil || !st.IsDir() {
+		t.Fatalf("detached: %v", err)
+	}
+}

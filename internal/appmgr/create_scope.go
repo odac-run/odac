@@ -63,6 +63,26 @@ func appBindRefusal(caller api.Caller, appDir string, volumes []map[string]any, 
 	return ""
 }
 
+// appLinkRefusal refuses a create payload in which an app, not the
+// operator, links other apps (`linked`, or `env.linked`). A link hands the
+// linked app's whole manual env, its passwords and keys included, to the
+// new container (resolveEnvLocked), so an app holding app.create would read
+// any app's secrets through a container it creates. A template's members
+// link only each other, by key, and a Hub recipe's own links are the
+// recipe's, so neither is affected.
+func appLinkRefusal(caller api.Caller, cfg map[string]any) string {
+	if caller.Root {
+		return ""
+	}
+	env, _ := cfg["env"].(map[string]any)
+	for _, l := range []any{cfg["linked"], env["linked"]} {
+		if list, _ := l.([]any); len(list) > 0 {
+			return __("An app may not link other apps to an app it creates.")
+		}
+	}
+	return ""
+}
+
 // nestedIn reports whether the cleaned relative path inner lies strictly
 // inside outer.
 func nestedIn(outer, inner string) bool {

@@ -305,10 +305,16 @@ func (s *Spool) Write(r *Raw) error {
 		if n := len(entries); n > 0 && entries[n-1].created >= created {
 			created = entries[n-1].created + 1
 		}
-		for _, part := range r.split(s.maxBatch) {
+		parts := r.split(s.maxBatch)
+		for i, part := range parts {
 			e, err := s.writeEntry(spoolEntry{created: created, id: newID(), state: stateNew}, part, "")
 			if err != nil {
-				s.pending.add(part.Dropped) // the counters must not vanish with the file
+				// The proxy cleared its buffer: what is not on disk is a drop.
+				for _, lost := range parts[i:] {
+					s.pending.Pageviews += uint64(len(lost.Pageviews))
+					s.pending.Health += lost.rows()
+					s.pending.add(lost.Dropped)
+				}
 				return err
 			}
 			entries = append(entries, e)

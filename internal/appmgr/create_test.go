@@ -527,6 +527,36 @@ func TestTemplateRollbackOnPartialFailure(t *testing.T) {
 	}
 }
 
+// A failed template removes what it created and nothing else: an app the
+// Cloud names (no generated suffix) shares its group and template name with
+// a stack already running, and that stack must survive.
+func TestTemplateRollbackLeavesAnotherStackOfTheSameName(t *testing.T) {
+	live := map[string]any{"id": float64(1), "name": "wordpress-db", "type": "container", "image": "mysql", "active": true,
+		"template": map[string]any{"group": "wordpress", "name": "wordpress", "role": "db"}}
+	fx := newFixture(t, []any{live})
+	fx.dock.mu.Lock()
+	fx.dock.runErr = func(name string) error {
+		if name == "throwaway-1" {
+			return errTest
+		}
+		return nil
+	}
+	fx.dock.mu.Unlock()
+
+	r := fx.m.Create(api.Operator, map[string]any{"type": "template", "name": "wordpress",
+		"apps": map[string]any{"x": map[string]any{"container": "throwaway-1", "image": "invalid.invalid/none:1"}}})
+	if r.Status {
+		t.Fatal("expected failure")
+	}
+	fx.waitIdle(t)
+	if fx.findApp("wordpress-db") == nil {
+		t.Fatal("the rollback removed a stack it did not create")
+	}
+	if fx.findApp("throwaway-1") != nil {
+		t.Fatal("the failed member stayed")
+	}
+}
+
 func TestTemplateCircularDependency(t *testing.T) {
 	fx := newFixture(t, []any{})
 	fx.setRecipe(map[string]any{
@@ -1650,4 +1680,26 @@ func TestCreateBackupDeclaration(t *testing.T) {
 	if r := bad.m.Create(api.Operator, map[string]any{"type": "app", "app": "x", "name": "bad"}); r.Status || bad.appCount() != 0 {
 		t.Fatalf("a bad declaration was accepted: %+v", r)
 	}
+}
+
+// TestCreateRechecksTheNameUnderItsLock: a create of the same name that
+// finished between another one's existence check and its lock left two
+// records of one name (and a git create removed the first one's clone).
+func TestCreateRechecksTheNameUnderItsLock(t *testing.T) {
+	fx := newFixture(t, []any{})
+	// The first create's record lands after the second one checked.
+	fx.m.cfg.Mutate(func() {
+		fx.m.apps = append(fx.m.apps, map[string]any{"id": 1, "name": "web", "type": "container"})
+		fx.m.saveAppsLocked()
+	})
+	if refusal := fx.m.lockNewName("web"); refusal == nil || refusal.Status {
+		t.Fatalf("locked a name an app holds: %+v", refusal)
+	}
+	if fx.m.isCreating("web") {
+		t.Fatal("the refused lock stayed held")
+	}
+	if refusal := fx.m.lockNewName("api"); refusal != nil {
+		t.Fatalf("free name: %+v", refusal)
+	}
+	fx.m.unlockCreating("api")
 }

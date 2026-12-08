@@ -623,7 +623,8 @@ func entryTree(e applog.Entry) jscanon.Obj {
 // verifier needs them unparsed; see signer.go).
 func (h *Hub) handleMessage(raw []byte) {
 	_, secret := h.hubConfig()
-	if ok, reason := verifyWire(raw, secret, h.now()); !ok {
+	ok, reason := verifyWire(raw, secret, h.now())
+	if !ok {
 		if announced := unsignedDisconnectReason(raw); announced != "" {
 			// The Hub cannot sign these: it rejects the token before it
 			// knows a secret. Held until the 1008 close that follows.
@@ -631,6 +632,11 @@ func (h *Hub) handleMessage(raw []byte) {
 			h.ws.noteCloseReason(announced, false)
 			return
 		}
+	}
+	// An unsigned reason belongs to the 1008 close right behind it; once
+	// another frame came, that close is about something else.
+	h.ws.forgetUnsignedReason()
+	if !ok {
 		h.log.Log("WebSocket message verification failed: %s", reason)
 		return
 	}

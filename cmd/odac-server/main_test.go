@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -400,12 +401,22 @@ func TestAwaitShutdownClosesTheHub(t *testing.T) {
 	sig := make(chan os.Signal, 1)
 	sig <- syscall.SIGTERM
 	stopped := false
-	code := awaitShutdown(logx.New("Test"), sig, func() { stopped = true }, time.Second)
+	code := awaitShutdown(logx.New("Test"), sig, time.Second, func() { stopped = true })
 	if !stopped {
 		t.Fatal("the Hub was not stopped")
 	}
 	if code != 143 {
 		t.Fatalf("exit code %d, want 143", code)
+	}
+}
+
+func TestAwaitShutdownRunsEveryStop(t *testing.T) {
+	sig := make(chan os.Signal, 1)
+	sig <- syscall.SIGTERM
+	var hub, analytics atomic.Bool
+	awaitShutdown(logx.New("Test"), sig, time.Second, func() { hub.Store(true) }, func() { analytics.Store(true) })
+	if !hub.Load() || !analytics.Load() {
+		t.Fatalf("hub stopped %v, analytics stopped %v", hub.Load(), analytics.Load())
 	}
 }
 
@@ -415,7 +426,7 @@ func TestAwaitShutdownDoesNotWaitPastTimeout(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
 	start := time.Now()
-	code := awaitShutdown(logx.New("Test"), sig, func() { <-block }, 100*time.Millisecond)
+	code := awaitShutdown(logx.New("Test"), sig, 100*time.Millisecond, func() { <-block })
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("awaitShutdown took %v", took)
 	}

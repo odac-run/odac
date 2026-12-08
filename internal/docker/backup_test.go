@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
@@ -263,6 +265,42 @@ func TestDumpContainment(t *testing.T) {
 	}
 }
 
+// A long stdin (ClickHouse's schema queries past chArgMax) is fed beside
+// the reader: written before StartDump returned, it deadlocked once the
+// tool's answers filled the buffers nobody was reading yet.
+func TestDumpLongStdinDoesNotWaitForTheReader(t *testing.T) {
+	f := newFakeAPI()
+	in := bytes.Repeat([]byte("SHOW CREATE TABLE t;\n"), 50000)
+	f.echoStdin = len(in)
+	c := New(f, Options{})
+	type result struct {
+		out []byte
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		d, err := c.StartDump(context.Background(), DumpSpec{Image: "clickhouse", App: "ch", Cmd: []string{"clickhouse-client"}, Stdin: in, Limits: helperLimits()})
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		defer d.Close()
+		out, err := io.ReadAll(d)
+		done <- result{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if !bytes.Equal(r.out, in) {
+			t.Fatalf("read %d bytes, want %d", len(r.out), len(in))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the dump deadlocked on its own stdin")
+	}
+}
+
 // A credential reaches the dump through stdin, which nothing the daemon
 // records about the container shows.
 func TestDumpSecretOnStdin(t *testing.T) {
@@ -470,8 +508,7 @@ func TestEnsureNetworkCreatesOnceUnderConcurrentStarts(t *testing.T) {
 // TestStderrKeepsMatchingLinesPastTheTail: an error early in a long load
 // scrolled out of the tail and the load read as clean.
 func TestStderrKeepsMatchingLinesPastTheTail(t *testing.T) {
-	tb := NewStderrTail(64)
-	tb.setKeep(func(l string) bool { return strings.Contains(l, "ERROR:") })
+	tb := &tailBuffer{max: 64, keep: func(l string) bool { return strings.Contains(l, "ERROR:") }}
 	tb.Write([]byte("psql: ERROR:  boom\n"))
 	for range 20 {
 		tb.Write([]byte("WARNING: noise noise noise\n"))
@@ -482,4 +519,36 @@ func TestStderrKeepsMatchingLinesPastTheTail(t *testing.T) {
 	if strings.Count(out, "ERROR:  boom") != 1 || strings.Count(out, "ERROR:  late one") != 1 {
 		t.Fatalf("stderr %q", out)
 	}
+}
+
+// TestStderrKeepsALineTheTailCutsInto: the tail began inside an error
+// line, so it held the line without its ERROR: prefix and the line was
+// not printed in full either.
+func TestStderrKeepsALineTheTailCutsInto(t *testing.T) {
+	tb := &tailBuffer{max: 16, keep: func(l string) bool { return strings.HasPrefix(l, "ERROR:") }}
+	tb.Write([]byte("ERROR:  relation already exists\n"))
+	if out := tb.String(); !strings.HasPrefix(out, "ERROR:  relation already exists\n") {
+		t.Fatalf("stderr %q", out)
+	}
+}
+
+// TestDumpKeepsStderrFromTheFirstByte: the tail's settings were applied
+// after the container started, so a load that failed at once (no stdin
+// to wait for) wrote its error past them.
+func TestDumpKeepsStderrFromTheFirstByte(t *testing.T) {
+	f := newFakeAPI()
+	f.stderrFirst = []byte("FATAL:  early\n")
+	c := New(f, Options{})
+	d, err := c.StartDump(context.Background(), DumpSpec{
+		Image: "postgres:17", App: "db", Cmd: []string{"psql"}, Limits: helperLimits(), StderrTail: 4,
+		StderrLines: func(l string) bool { return strings.HasPrefix(l, "FATAL:") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, d)
+	if out := d.Stderr(); !strings.Contains(out, "FATAL:  early") {
+		t.Fatalf("stderr %q", out)
+	}
+	d.Close()
 }

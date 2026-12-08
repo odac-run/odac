@@ -20,6 +20,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -267,7 +268,7 @@ func main() {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
-	os.Exit(awaitShutdown(log, sig, hubSvc.Stop, hubStopTimeout))
+	os.Exit(awaitShutdown(log, sig, hubStopTimeout, hubSvc.Stop, analyticsSvc.Stop))
 }
 
 // hubLinked reports whether the server holds Hub credentials, so analytics
@@ -281,26 +282,36 @@ func hubLinked(cfg *config.Store) bool {
 	return linked
 }
 
-// hubStopTimeout bounds the Hub's close handshake on shutdown; it must stay
-// under the watchdog's stop grace.
+// hubStopTimeout bounds the Hub's close handshake and the analytics loops'
+// stop on shutdown; it must stay under the watchdog's stop grace.
 const hubStopTimeout = 3 * time.Second
 
-// awaitShutdown blocks until a signal arrives, then closes the Hub so the
-// Cloud sees a close frame. Without one it keeps the old session and refuses
-// the restarted server with 1008 until that session times out. It returns
+// awaitShutdown blocks until a signal arrives, then runs every stop at once
+// within timeout. The Hub needs a close frame: without one the Cloud keeps
+// the old session and refuses the restarted server with 1008 until that
+// session times out. Analytics needs its drain loop to finish a drain it
+// started, since the proxy forgot those rows when it answered. It returns
 // the shell's exit code for the signal.
-func awaitShutdown(log *logx.Logger, sig <-chan os.Signal, stopHub func(), timeout time.Duration) int {
+func awaitShutdown(log *logx.Logger, sig <-chan os.Signal, timeout time.Duration, stops ...func()) int {
 	s := <-sig
-	log.Log("Received %s, closing the Hub connection...", s.String())
+	log.Log("Received %s, shutting down...", s.String())
+	var wg sync.WaitGroup
+	for _, stop := range stops {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stop()
+		}()
+	}
 	done := make(chan struct{})
 	go func() {
-		stopHub()
+		wg.Wait()
 		close(done)
 	}()
 	select {
 	case <-done:
 	case <-time.After(timeout):
-		log.Error("Hub did not close in time, exiting anyway")
+		log.Error("Shutdown did not finish in time, exiting anyway")
 	}
 	if n, ok := s.(syscall.Signal); ok {
 		return 128 + int(n)

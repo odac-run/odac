@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"odac/internal/backup/consistency"
+	"odac/internal/backup/plainfile"
 	"odac/internal/backup/proto"
 	"odac/internal/backup/runner"
 	"odac/internal/backup/settings"
@@ -46,8 +47,9 @@ type AppControl interface {
 	// name, stopped and inactive, without anything it would share with
 	// the original (published ports, host networking, devices, the API
 	// grant), its links renamed through renames and its template group
-	// set to group. It reports what it dropped.
-	CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) ([]string, error)
+	// set to group. source is the app's name in the run and local says
+	// the run is this server's own. It reports what it dropped.
+	CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) ([]string, error)
 	// DeleteRestoredApp removes an app a failed restore created, with its
 	// directory.
 	DeleteRestoredApp(name string) error
@@ -1091,6 +1093,9 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 	}
 
 	if p.req.Mode == RestoreNewApp {
+		// Only this server's own run describes the apps of the same name
+		// here.
+		local := p.req.Server == "" || p.req.Server == m.cfg.ServerID
 		renames := map[string]string{}
 		for _, ap := range p.apps {
 			renames[ap.source] = ap.name
@@ -1111,7 +1116,7 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 				g, _ = tpl["group"].(string)
 				g += "-" + group
 			}
-			dropped, err := ctl.CreateRestoredApp(ap.def, ap.name, renames, g)
+			dropped, err := ctl.CreateRestoredApp(ap.def, ap.source, ap.name, local, renames, g)
 			if err != nil {
 				return fmt.Errorf("backup: create app %s: %w", ap.name, err)
 			}
@@ -1710,9 +1715,14 @@ func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, 
 	if dv == nil {
 		return fmt.Errorf("backup: ClickHouse's disk %s is not on a volume this restore holds", disk)
 	}
+	// ClickHouse runs and writes the volume: every step below is pinned.
+	clear := func() error {
+		rel, _ := filepath.Rel(sv.trusted(), staging)
+		return plainfile.RemoveAllBelow(sv.trusted(), rel)
+	}
 	store, err := openPinned(sv.trusted(), filepath.Join(staging, "store"))
 	if errors.Is(err, os.ErrNotExist) {
-		return os.RemoveAll(staging)
+		return clear()
 	}
 	if err != nil {
 		return err
@@ -1732,10 +1742,7 @@ func (m *Manager) attachParts(ctx context.Context, p *restorePlan, ap *appPlan, 
 	if err := load.Attach(ctx, parts); err != nil {
 		return err
 	}
-	if err := checkPath(sv.trusted(), staging); err != nil {
-		return err
-	}
-	return os.RemoveAll(staging)
+	return clear()
 }
 
 // moveParts moves the parts of one store prefix into their tables'
@@ -1777,16 +1784,12 @@ func (m *Manager) moveTable(ap *appPlan, pre *pinnedDir, uuid, dest string, dv *
 		}
 		return nil
 	}
-	detached := filepath.Join(dest, "detached")
-	if err := ensureDir(dv.trusted(), detached, 0o750); err != nil {
-		return err
-	}
-	table, err := openPinned(dv.trusted(), dest)
+	table, err := makePinned(dv.trusted(), dest, 0o750)
 	if err != nil {
 		return err
 	}
 	defer table.Close()
-	dst, err := table.sub("detached")
+	dst, err := table.make("detached", 0o750)
 	if err != nil {
 		return err
 	}
@@ -1873,7 +1876,8 @@ func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 
 // holdForRollback holds an app for a recovery, which runs as the server
 // starts: another operation (an interrupted image change being recovered)
-// can hold the app for a moment, so a busy app is asked again.
+// can hold the app for a moment, so a busy app is asked again. A deleted
+// one is not: waiting out every attempt kept restores refused for a minute.
 func (m *Manager) holdForRollback(name string) (AppHold, error) {
 	ctx := context.Background()
 	m.mu.Lock()
@@ -1886,6 +1890,9 @@ func (m *Manager) holdForRollback(name string) (AppHold, error) {
 		var h AppHold
 		if h, err = m.cfg.Control.HoldApp(name); err == nil {
 			return h, nil
+		}
+		if _, exists := m.cfg.Control.AppDefinition(name); !exists {
+			break
 		}
 		if !sleep(ctx, m.t.holdRetry) {
 			break

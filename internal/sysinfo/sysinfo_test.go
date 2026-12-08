@@ -27,9 +27,17 @@ func TestGetShape(t *testing.T) {
 			t.Errorf("field %d = %s, want %s", i, info[i].K, key)
 		}
 	}
-	// The optional distro field can only trail the fixed set.
-	if len(info) > len(wantOrder) && info[len(info)-1].K != "distro" {
-		t.Errorf("unexpected trailing field %s", info[len(info)-1].K)
+	// The optional virtual and distro fields can only trail the fixed set,
+	// in that order.
+	trailing := info[len(wantOrder):]
+	if len(trailing) > 0 && trailing[0].K == "virtual" {
+		if _, isBool := trailing[0].V.(bool); !isBool {
+			t.Errorf("virtual must be a bool when present: %v", trailing[0].V)
+		}
+		trailing = trailing[1:]
+	}
+	if len(trailing) > 1 || (len(trailing) == 1 && trailing[0].K != "distro") {
+		t.Errorf("unexpected trailing fields %v", trailing)
 	}
 
 	// The payload must be jscanon-encodable (it feeds the signed
@@ -148,7 +156,7 @@ func TestHostPlatformVocabulary(t *testing.T) {
 func TestStatsShape(t *testing.T) {
 	stats := New(nil, nil).Stats()
 
-	wantOrder := []string{"cpu", "disk", "gpu", "memory", "network", "swap"}
+	wantOrder := []string{"cpu", "disk", "gpu", "memory", "network", "swap", "thermal"}
 	if len(stats) != len(wantOrder) {
 		t.Fatalf("stats has %d fields: %v", len(stats), stats)
 	}
@@ -185,6 +193,16 @@ func TestStatsShape(t *testing.T) {
 		if _, ok := m["total"].(float64); !ok {
 			t.Errorf("%s.total not numeric: %s", group, raw)
 		}
+	}
+	thermal, ok := parsed["thermal"].(map[string]any)
+	if !ok {
+		t.Fatalf("thermal missing object: %s", raw)
+	}
+	if _, ok := thermal["cpu"].(float64); !ok {
+		t.Errorf("thermal.cpu not numeric: %s", raw)
+	}
+	if _, isArray := thermal["disks"].([]any); !isArray {
+		t.Errorf("thermal.disks must be an array: %s", raw)
 	}
 	net, ok := parsed["network"].(map[string]any)
 	if !ok {

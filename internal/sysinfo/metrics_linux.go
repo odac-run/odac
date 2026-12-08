@@ -182,6 +182,14 @@ func netStats() (recv, sent int64, ok bool) {
 	return 0, 0, false
 }
 
+// hostVirtual reports whether the host runs under a hypervisor (see
+// detectVirtual); known is false when the kernel views do not settle it.
+func hostVirtual() (virtual, known bool) { return detectVirtual(sysfsRoot, procRoot) }
+
+// hostThermalSensors discovers the host's CPU and disk temperature inputs in
+// sysfs, which ODAC's privileged container sees as the host's own.
+func hostThermalSensors() thermalSensors { return discoverThermal(sysfsRoot) }
+
 // cpuModel is os.cpus()[0].model: the first "model name" in /proc/cpuinfo.
 func cpuModel() string {
 	raw, err := os.ReadFile("/proc/cpuinfo")

@@ -219,9 +219,10 @@ func (s *Service) Site(domain string) map[string]any {
 	return map[string]any{"on": st.On, "pageviews": st.Pageviews, "bucket": st.Bucket, "top": st.Top}
 }
 
-// GeoPath implements dataplane.Analytics: the installed database, or "" for none.
+// GeoPath implements dataplane.Analytics: the installed database, or "" for none. With
+// analytics off the proxy maps nothing, whatever an earlier run installed.
 func (s *Service) GeoPath() string {
-	if s.geoReady.Load() {
+	if s.geoReady.Load() && !s.opts.Disabled {
 		return s.geo.Path()
 	}
 	return ""
@@ -366,10 +367,12 @@ func (s *Service) Configure(payload any) api.Result {
 	s.cur.Store(c)
 	// The hub resends the config on every connect and every 12 h; a full push
 	// resets the proxy's TLS and OCSP caches, so only a change is pushed.
-	if changed {
+	// With analytics off every site block stays off and no release is
+	// fetched, so the proxy has nothing new to hear.
+	if changed && !s.opts.Disabled {
 		s.proxy.SyncConfig()
 	}
-	if geo != nil {
+	if geo != nil && !s.opts.Disabled {
 		s.poke()
 	}
 	return api.Res(true, "analytics configured")
@@ -384,6 +387,9 @@ func (s *Service) poke() {
 
 // wantGeo returns the release to install, or nil when the installed one is current.
 func (s *Service) wantGeo() *Geo {
+	if s.opts.Disabled {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	want, have := s.state.Geo, s.state.Installed

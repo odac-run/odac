@@ -256,7 +256,7 @@ type DumpSpec struct {
 	Env []string
 	// Stdin is written to the command's stdin, which is then closed. It is
 	// how a credential reaches the dump: nothing the daemon records about
-	// the container holds it.
+	// the container holds it. Past stdinSyncMax it is fed as Input is.
 	Stdin []byte
 	// Input follows Stdin on the command's stdin: the stream a restore
 	// loads into the database. Stdin is closed only once Input has ended
@@ -461,7 +461,7 @@ func (c *Client) StartHelper(ctx context.Context, spec HelperSpec) (*Helper, err
 		LogConfig:      logCfg,
 		Resources:      spec.Limits.resources(),
 	}
-	h, err := c.startAttached(ctx, cfg, host, name, true)
+	h, err := c.startAttached(ctx, cfg, host, name, true, nil)
 	if err != nil {
 		c.removeVolume(vol)
 		return nil, fmt.Errorf("backup helper: %w", err)
@@ -514,20 +514,30 @@ func (c *Client) StartDump(ctx context.Context, spec DumpSpec) (*Dump, error) {
 		LogConfig:      container.LogConfig{Type: "none"},
 		Resources:      spec.Limits.resources(),
 	}
-	a, err := c.startAttached(ctx, cfg, host, randomName("odac-dump-"), stdin)
+	tail := &tailBuffer{max: stderrTail, keep: spec.StderrLines}
+	if spec.StderrTail > 0 {
+		tail.max = spec.StderrTail
+	}
+	a, err := c.startAttached(ctx, cfg, host, randomName("odac-dump-"), stdin, tail)
 	if err != nil {
 		return nil, fmt.Errorf("backup dump: %w", err)
 	}
-	if spec.StderrTail > 0 {
-		a.stderr.setMax(spec.StderrTail)
+	d := &Dump{attached: a, source: spec.Input}
+	head, input := spec.Stdin, spec.Input
+	if len(head) > stdinSyncMax {
+		// More than a credential (ClickHouse's schema queries): written
+		// here, before the caller reads the tool's output, it fills every
+		// buffer in between once the tool answers, and never returns.
+		if input == nil {
+			input = bytes.NewReader(head)
+		} else {
+			input = io.MultiReader(bytes.NewReader(head), input)
+		}
+		head = nil
 	}
-	if spec.StderrLines != nil {
-		a.stderr.setKeep(spec.StderrLines)
-	}
-	d := &Dump{attached: a}
-	if len(spec.Stdin) > 0 {
-		_, err := a.hj.Conn.Write(spec.Stdin)
-		if err == nil && spec.Input == nil {
+	if len(head) > 0 {
+		_, err := a.hj.Conn.Write(head)
+		if err == nil && input == nil {
 			err = a.hj.CloseWrite()
 		}
 		if err != nil {
@@ -535,13 +545,19 @@ func (c *Client) StartDump(ctx context.Context, spec DumpSpec) (*Dump, error) {
 			return nil, fmt.Errorf("backup dump: write stdin: %w", err)
 		}
 	}
-	if spec.Input != nil {
-		d.input = spec.Input
+	if input != nil {
+		d.input = input
 		d.fed = make(chan struct{})
 		go d.feed()
 	}
 	return d, nil
 }
+
+// stdinSyncMax is the most of DumpSpec.Stdin StartDump writes before it
+// returns. Credentials are far below it and far below what the pipe and
+// socket buffers hold with nobody reading; anything longer is fed beside
+// the reader like Input.
+const stdinSyncMax = 16 << 10
 
 // feed copies Input to stdin. Only a stream that ended with io.EOF closes
 // stdin; a failed one kills the container, which then exits non-zero.
@@ -573,7 +589,7 @@ func (d *Dump) feed() {
 // container's cgroup when the disk's scheduler has no weights, which is
 // most cloud disks), so that start is retried once without it and the
 // client stops asking for one.
-func (c *Client) startAttached(ctx context.Context, cfg *container.Config, host *container.HostConfig, name string, stdin bool) (*attached, error) {
+func (c *Client) startAttached(ctx context.Context, cfg *container.Config, host *container.HostConfig, name string, stdin bool, tail *tailBuffer) (*attached, error) {
 	unweighted := *host
 	unweighted.BlkioWeight = 0
 	c.mu.Lock()
@@ -581,13 +597,13 @@ func (c *Client) startAttached(ctx context.Context, cfg *container.Config, host 
 		host = &unweighted
 	}
 	c.mu.Unlock()
-	a, err := c.createAttached(ctx, cfg, host, name, stdin)
+	a, err := c.createAttached(ctx, cfg, host, name, stdin, tail)
 	if err != nil && host.BlkioWeight != 0 && ioWeightUnsupported(err) {
 		c.mu.Lock()
 		c.noIOWeight = true
 		c.mu.Unlock()
 		c.log.Log("The host cannot weight container I/O; backup containers run without an I/O weight")
-		return c.createAttached(ctx, cfg, &unweighted, name, stdin)
+		return c.createAttached(ctx, cfg, &unweighted, name, stdin, tail)
 	}
 	return a, err
 }
@@ -597,7 +613,7 @@ func ioWeightUnsupported(err error) bool {
 	return strings.Contains(msg, "io.weight") || strings.Contains(msg, "io.bfq.weight") || strings.Contains(msg, "blkio.weight")
 }
 
-func (c *Client) createAttached(ctx context.Context, cfg *container.Config, host *container.HostConfig, name string, stdin bool) (*attached, error) {
+func (c *Client) createAttached(ctx context.Context, cfg *container.Config, host *container.HostConfig, name string, stdin bool, tail *tailBuffer) (*attached, error) {
 	resp, err := c.api.ContainerCreate(ctx, cfg, host, &network.NetworkingConfig{}, nil, name)
 	if err != nil {
 		return nil, err
@@ -610,7 +626,7 @@ func (c *Client) createAttached(ctx context.Context, cfg *container.Config, host
 	if err != nil {
 		return fail(err)
 	}
-	a := newAttached(c, resp.ID, hj)
+	a := newAttached(c, resp.ID, hj, tail)
 	if err := c.api.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
 		a.hj.Close()
 		return fail(err)
@@ -651,9 +667,15 @@ type attached struct {
 	closeOnce sync.Once
 }
 
-func newAttached(c *Client, id string, hj types.HijackedResponse) *attached {
+// newAttached demultiplexes into tail, set up before the container
+// starts so its first stderr lines are kept and counted; nil is the
+// default tail.
+func newAttached(c *Client, id string, hj types.HijackedResponse, tail *tailBuffer) *attached {
+	if tail == nil {
+		tail = &tailBuffer{max: stderrTail}
+	}
 	pr, pw := io.Pipe()
-	a := &attached{c: c, id: id, hj: hj, stdout: pr, stderr: &tailBuffer{max: stderrTail}, demux: make(chan struct{})}
+	a := &attached{c: c, id: id, hj: hj, stdout: pr, stderr: tail, demux: make(chan struct{})}
 	go func() {
 		defer close(a.demux)
 		_, err := stdcopy.StdCopy(pw, a.stderr, hj.Reader)
@@ -748,7 +770,9 @@ type Dump struct {
 	once sync.Once
 	err  error
 
-	input    io.Reader
+	input io.Reader
+	// source is DumpSpec.Input, which Close closes.
+	source   io.Reader
 	fed      chan struct{}
 	mu       sync.Mutex
 	inputErr error
@@ -821,7 +845,7 @@ func (d *Dump) finish() error {
 func (d *Dump) Close() error {
 	d.Remove()
 	if d.fed != nil {
-		if c, ok := d.input.(io.Closer); ok {
+		if c, ok := d.source.(io.Closer); ok {
 			c.Close()
 		}
 		<-d.fed
@@ -935,17 +959,19 @@ type tailBuffer struct {
 	max int
 	buf []byte
 
-	// With keep, total is every byte written, line the one being read and
-	// kept what keep accepted, each with the offset where it ended.
+	// With keep, total is every byte written, line the one being read
+	// (starting at offset from) and kept what keep accepted, each with the
+	// offset where it started.
 	keep  func(string) bool
 	total int64
+	from  int64
 	line  []byte
 	kept  []keptLine
 }
 
 type keptLine struct {
-	text string
-	end  int64
+	text  string
+	start int64
 }
 
 // Bounds of the lines a tail keeps beside itself.
@@ -983,33 +1009,23 @@ func (t *tailBuffer) scan(p []byte) {
 		}
 		t.total += int64(i + 1)
 		if len(t.kept) < keptLines && t.keep(string(t.line)) {
-			t.kept = append(t.kept, keptLine{string(t.line), t.total})
+			t.kept = append(t.kept, keptLine{string(t.line), t.from})
 		}
+		t.from = t.total
 		t.line = t.line[:0]
 		p = p[i+1:]
 	}
 }
 
-func (t *tailBuffer) setMax(n int) {
-	t.mu.Lock()
-	t.max = n
-	t.mu.Unlock()
-}
-
-func (t *tailBuffer) setKeep(keep func(string) bool) {
-	t.mu.Lock()
-	t.keep = keep
-	t.mu.Unlock()
-}
-
-// String is the tail, after the kept lines that ended before it.
+// String is the tail, after the kept lines that started before it: a line
+// the tail cuts into has lost its ERROR: or FATAL: prefix there.
 func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	start := t.total - int64(len(t.buf))
 	var b strings.Builder
 	for _, k := range t.kept {
-		if k.end <= start {
+		if k.start < start {
 			b.WriteString(k.text)
 			b.WriteByte('\n')
 		}

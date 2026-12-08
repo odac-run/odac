@@ -222,11 +222,7 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 			for _, s := range shadows {
 				// The container writes the volume: a symlink on the way
 				// would point the removal at the host.
-				rerr := linkFree(s[0], s[1])
-				if rerr == nil {
-					rerr = p.cfg.RemoveAll(s[1])
-				}
-				if rerr != nil && err == nil {
+				if rerr := p.cfg.RemoveBelow(s[0], s[1]); rerr != nil && err == nil {
 					err = rerr
 				}
 			}

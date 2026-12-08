@@ -271,3 +271,30 @@ func TestValidGitURLRefusesAnOptionLookingRemote(t *testing.T) {
 		}
 	}
 }
+
+// A link hands the linked app's manual env to the new container, so an app
+// holding app.create may not name other apps to link; the operator may.
+func TestAppCreatedContainerLinksNoOtherApp(t *testing.T) {
+	app := api.Caller{App: "panel"}
+	for name, cfg := range map[string]map[string]any{
+		"git env.linked":    {"type": "git", "url": "https://example.com/x.git", "name": "dump", "env": map[string]any{"manual": map[string]any{}, "linked": []any{"prod-db"}}},
+		"git legacy":        {"type": "git", "url": "https://example.com/x.git", "name": "dump", "linked": []any{"prod-db"}},
+		"recipe env.linked": {"type": "app", "app": "redis", "name": "dump", "env": map[string]any{"manual": map[string]any{}, "linked": []any{"prod-db"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t, []any{})
+			if r := fx.m.Create(app, cfg); r.Status || !strings.Contains(r.Message.(string), "link") {
+				t.Fatalf("an app linked another app to the one it created: %v", r.Message)
+			}
+			if fx.findApp("dump") != nil || fx.dock.runCallCount() != 0 {
+				t.Fatal("a refused create still left an app or a container behind")
+			}
+		})
+	}
+	if refusal := appLinkRefusal(api.Operator, map[string]any{"linked": []any{"prod-db"}}); refusal != "" {
+		t.Fatalf("the operator was refused a link: %s", refusal)
+	}
+	if refusal := appLinkRefusal(app, map[string]any{"env": map[string]any{"manual": map[string]any{}, "linked": []any{}}}); refusal != "" {
+		t.Fatalf("an empty link list was refused: %s", refusal)
+	}
+}

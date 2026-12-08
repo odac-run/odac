@@ -102,8 +102,8 @@ func (a dockerAppControl) AppDefinition(name string) (map[string]any, bool) {
 func (a dockerAppControl) UniqueAppName(base string) string { return a.m.UniqueAppName(base) }
 func (a dockerAppControl) AppsDir() string                  { return a.m.AppsDir() }
 
-func (a dockerAppControl) CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) ([]string, error) {
-	r, err := a.m.CreateRestoredApp(def, name, renames, group)
+func (a dockerAppControl) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) ([]string, error) {
+	r, err := a.m.CreateRestoredApp(def, source, name, local, renames, group)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -173,6 +174,10 @@ func (m *Manager) Create(caller api.Caller, config any) *api.Result {
 	if typ == "" {
 		return res(false, __("Missing config type"))
 	}
+	if refusal := appLinkRefusal(caller, cfg); refusal != "" {
+		m.clog.Log("Create: %s", refusal)
+		return res(false, refusal)
+	}
 
 	switch typ {
 	case "app":
@@ -221,6 +226,23 @@ func (m *Manager) tryLockCreating(name string) bool {
 	}
 	m.creating[name] = true
 	return true
+}
+
+// lockNewName claims the creation slot of a name no app holds, or returns
+// the refusal. The existence check is repeated under the slot: a create of
+// the same name that finished between a caller's first check and its lock
+// has added its record by then.
+func (m *Manager) lockNewName(name string) *api.Result {
+	if !m.tryLockCreating(name) {
+		return res(false, __("App %s is already being created", name))
+	}
+	exists := false
+	m.cfg.View(func() { exists = m.getLocked(name) != nil })
+	if exists {
+		m.unlockCreating(name)
+		return res(false, __("App %s already exists", name))
+	}
+	return nil
 }
 
 func (m *Manager) unlockCreating(name string) {
@@ -322,9 +344,9 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 		m.clog.Log("createFromRecipe: App %s already exists", name)
 		return res(false, __("App %s already exists", name))
 	}
-	if !m.tryLockCreating(name) {
-		m.clog.Log("createFromRecipe: App %s is already being created", name)
-		return res(false, __("App %s is already being created", name))
+	if refusal := m.lockNewName(name); refusal != nil {
+		m.clog.Log("createFromRecipe: App %s exists or is being created", name)
+		return refusal
 	}
 	defer m.unlockCreating(name)
 	// Under the lock: a create of the same name that ended a moment ago
@@ -573,8 +595,8 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		}
 	}()
 	for _, key := range orderedKeys {
-		if !m.tryLockCreating(nameMap[key]) {
-			return res(false, __("App %s is already being created", nameMap[key]))
+		if refusal := m.lockNewName(nameMap[key]); refusal != nil {
+			return refusal
 		}
 		locked = append(locked, nameMap[key])
 	}
@@ -590,6 +612,13 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		}
 	}
 
+	// The records this call added: a rollback undoes only these. Another
+	// app with the same template group and name (a stack the Cloud named
+	// before, or another caller's) is not this call's to remove.
+	var created [][2]any
+	ours := func(app map[string]any) bool {
+		return slices.Contains(created, [2]any{app["id"], app["name"]})
+	}
 	deploy := func() error {
 		// Phase 3: pre-generate all environment variables.
 		envMap := map[string]map[string]any{}
@@ -620,7 +649,6 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		}
 
 		// Phase 5: create and start each app in dependency order.
-		var createdNames []string
 		for _, key := range orderedKeys {
 			appDef, _ := templateApps[key].(map[string]any)
 			containerName := nameMap[key]
@@ -691,6 +719,7 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 				m.apps = append(m.apps, app)
 				m.saveAppsLocked()
 			})
+			created = append(created, [2]any{appID, containerName})
 
 			m.hubTrigger("app.list")
 
@@ -703,7 +732,6 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 			}
 			logCtrl.Finalize(true)
 
-			createdNames = append(createdNames, containerName)
 			m.clog.Log("createFromTemplate: %s started successfully", containerName)
 		}
 
@@ -714,12 +742,11 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 	if err := deploy(); err != nil {
 		m.clog.Error("createFromTemplate: Deployment failed, initiating rollback: %s", err.Error())
 
-		// Rollback: stop and remove all partially created template members.
+		// Rollback: stop and remove the members this call created.
 		var rollback []map[string]any
 		m.cfg.View(func() {
 			for _, app := range m.apps {
-				tpl, _ := app["template"].(map[string]any)
-				if tpl != nil && tpl["group"] == baseName && tpl["name"] == recipeName {
+				if ours(app) {
 					rollback = append(rollback, map[string]any{"id": app["id"], "name": app["name"]})
 				}
 			}
@@ -732,8 +759,7 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		m.cfg.Mutate(func() {
 			filtered := m.apps[:0]
 			for _, app := range m.apps {
-				tpl, _ := app["template"].(map[string]any)
-				if tpl != nil && tpl["group"] == baseName && tpl["name"] == recipeName {
+				if ours(app) {
 					continue
 				}
 				filtered = append(filtered, app)
@@ -820,8 +846,8 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 	if exists {
 		return res(false, __("App %s already exists", name))
 	}
-	if !m.tryLockCreating(name) {
-		return res(false, __("App %s is already being created", name))
+	if refusal := m.lockNewName(name); refusal != nil {
+		return refusal
 	}
 	defer m.unlockCreating(name)
 
@@ -967,7 +993,7 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 
 	m.clog.Log("createFromGit: Starting container...")
 	logCtrl.StartPhase("start_new_container")
-	if err := m.runGitApp(appID, ""); err != nil {
+	if err := m.startCreatedGitApp(appID); err != nil {
 		return fail(err)
 	}
 	logCtrl.EndPhase("start_new_container", true)
@@ -1303,4 +1329,16 @@ func toAnySlice(list []map[string]any) []any {
 		out[i] = e
 	}
 	return out
+}
+
+// startCreatedGitApp starts a new git app under its processing lock, like
+// run does for a recipe: its release is what tells the pulse that a
+// container list taken before it ended is too old to restart the app on.
+func (m *Manager) startCreatedGitApp(id any) error {
+	idNum, _ := id.(float64)
+	if !m.tryLockProcessing(idNum) {
+		return nil
+	}
+	defer m.unlockProcessing(idNum)
+	return m.runGitApp(id, "")
 }

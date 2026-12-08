@@ -327,6 +327,26 @@ func TestGeoLoopInstallsRetriesAndSkipsUnchanged(t *testing.T) {
 	}
 }
 
+// TestGeoOffWithAnalyticsOff: ODAC_ANALYTICS=off still downloaded the
+// hub's GeoIP release, had the proxy map it and reset its caches.
+func TestGeoOffWithAnalyticsOff(t *testing.T) {
+	gs := newGeoServer(t)
+	fx := newFixture(t, func(o *Options) {
+		o.Geo = NewGeoInstaller(filepath.Join(o.BaseDir, "geo"), gs.Client(), fakeVerify)
+		o.RetryMin = 20 * time.Millisecond
+		o.Disabled = true
+	})
+	db := gz(t, []byte(mmdbFake+"2026-12"))
+	gs.set("/dbip.mmdb.gz", db)
+	fx.svc.Start()
+	defer fx.svc.Stop()
+	fx.configure(`{"v":1,"geo":{"url":"` + gs.URL + `/dbip.mmdb.gz","sha256":"` + sum(db) + `","version":"2026-12"}}`)
+	time.Sleep(100 * time.Millisecond)
+	if gs.hits.Load() != 0 || fx.svc.GeoPath() != "" || fx.proxy.syncs.Load() != 0 {
+		t.Fatalf("hits %d, path %q, syncs %d", gs.hits.Load(), fx.svc.GeoPath(), fx.proxy.syncs.Load())
+	}
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

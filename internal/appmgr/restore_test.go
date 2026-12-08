@@ -89,7 +89,7 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 		"template":     map[string]any{"group": "blog", "name": "blog", "role": "web"},
 		imageChangeKey: map[string]any{"image": "nginx:2", "previous": "nginx", "hold": "odac-previous:app-7"},
 	}
-	r, err := fx.m.CreateRestoredApp(def, "web-restored", map[string]string{"web": "web-restored", "db": "db-restored"}, "blog-restored-x")
+	r, err := fx.m.CreateRestoredApp(def, "web", "web-restored", true, map[string]string{"web": "web-restored", "db": "db-restored"}, "blog-restored-x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,11 +130,11 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 	if app["template"].(map[string]any)["group"] != "blog-restored-x" {
 		t.Fatalf("template %v", app["template"])
 	}
-	if _, err := fx.m.CreateRestoredApp(def, "web-restored", nil, ""); err == nil {
+	if _, err := fx.m.CreateRestoredApp(def, "web", "web-restored", true, nil, ""); err == nil {
 		t.Fatal("a name was taken twice")
 	}
 	def["type"] = "git"
-	if _, err := fx.m.CreateRestoredApp(def, "web-2", nil, ""); err == nil {
+	if _, err := fx.m.CreateRestoredApp(def, "web", "web-2", true, nil, ""); err == nil {
 		t.Fatal("a git app was copied")
 	}
 	if d, ok := fx.m.AppDefinition("web-restored"); !ok || d["name"] != "web-restored" || d["status"] != nil {
@@ -148,6 +148,68 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(apps, "web-restored")); !os.IsNotExist(err) {
 		t.Fatal("the app directory stayed")
+	}
+}
+
+// Another server's run describes its own apps: an app here with the same
+// name is a different one, so neither its config files nor a link to it
+// reach the copy (the link would hand it that app's secrets). The run's
+// own name for the app decides, not the definition's.
+func TestCreateRestoredAppFromAnotherServerTakesNothingLocal(t *testing.T) {
+	fx := newFixture(t, nil)
+	apps := filepath.Join(fx.cfg.BaseDir(), "apps")
+	conf := filepath.Join(apps, "web", "configs", "app.conf")
+	os.MkdirAll(filepath.Dir(conf), 0o755)
+	os.WriteFile(conf, []byte("local web"), 0o644)
+	def := map[string]any{
+		"name": "web", "type": "container", "image": "nginx",
+		"volumes": []any{map[string]any{"host": conf, "container": "/etc/app.conf"}},
+		"env":     map[string]any{"manual": map[string]any{}, "linked": []any{"db", "live-db"}},
+	}
+	r, err := fx.m.CreateRestoredApp(def, "web", "web-restored", false, map[string]string{"web": "web-restored", "db": "db-restored"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var app map[string]any
+	fx.cfg.View(func() { app = copyMap(fx.m.getLocked("web-restored")) })
+	if vols, _ := app["volumes"].([]any); len(vols) != 0 {
+		t.Fatalf("a local config file reached another server's copy: %v", vols)
+	}
+	if linked := app["env"].(map[string]any)["linked"].([]any); !slices.Equal(linked, []any{"db-restored"}) {
+		t.Fatalf("linked %v", linked)
+	}
+	if len(r.Dropped) != 2 {
+		t.Fatalf("dropped %v", r.Dropped)
+	}
+
+	// The definition naming another app does not reach that app's files.
+	def = map[string]any{
+		"name": "web", "type": "container", "image": "nginx",
+		"volumes": []any{map[string]any{"host": conf, "container": "/etc/app.conf"}},
+	}
+	if _, err := fx.m.CreateRestoredApp(def, "api", "api-restored", true, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	fx.cfg.View(func() { app = copyMap(fx.m.getLocked("api-restored")) })
+	if vols, _ := app["volumes"].([]any); len(vols) != 0 {
+		t.Fatalf("the definition's name reached another app's config file: %v", vols)
+	}
+}
+
+// A configs directory swapped for a symlink is not followed to the file it
+// would lead to.
+func TestRestoredConfigIsNotReadThroughASymlinkedDirectory(t *testing.T) {
+	apps := t.TempDir()
+	os.MkdirAll(filepath.Join(apps, "other", "configs"), 0o755)
+	os.WriteFile(filepath.Join(apps, "other", "configs", "app.conf"), []byte("secret"), 0o600)
+	os.MkdirAll(filepath.Join(apps, "web"), 0o755)
+	os.Symlink(filepath.Join(apps, "other", "configs"), filepath.Join(apps, "web", "configs"))
+	rel := filepath.Join("web", "configs", "app.conf")
+	if _, ok := ownConfigFile(apps, "web", filepath.Join(apps, rel)); ok {
+		t.Fatal("a config file behind a symlinked directory was accepted")
+	}
+	if err := copyFile(apps, rel, filepath.Join(t.TempDir(), "out")); err == nil {
+		t.Fatal("a config file was read through a symlinked directory")
 	}
 }
 
@@ -169,6 +231,18 @@ func TestRenameHosts(t *testing.T) {
 		"postgres://db:pw@db:5432/db": "postgres://db:pw@db-2:5432/db",
 		"db:pw@db:5432":               "db:pw@db-2:5432",
 		"mongodb://db@db,cache/x":     "mongodb://db@db-2,cache-2/x",
+	} {
+		if got := RenameHosts(in, r); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	// An app named like its protocol keeps the scheme.
+	r = map[string]string{"postgres": "postgres-restored", "redis": "redis-restored"}
+	for in, want := range map[string]string{
+		"postgres://postgres:pw@postgres:5432/db": "postgres://postgres:pw@postgres-restored:5432/db",
+		"redis://redis:6379":                      "redis://redis-restored:6379",
+		"postgres:5432":                           "postgres-restored:5432",
+		"postgres":                                "postgres-restored",
 	} {
 		if got := RenameHosts(in, r); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)

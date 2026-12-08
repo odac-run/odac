@@ -79,6 +79,18 @@ type Info struct {
 	gpuStatsMu  sync.Mutex
 	gpuSamples  []gpuDeviceStats
 	gpuSampleAt time.Time
+
+	// Temperature sensor paths are discovered rarely (see thermal.go); a
+	// stats tick only reads the cached inputs.
+	thermalMu  sync.Mutex
+	thermal    thermalSensors
+	thermalAt  time.Time
+	hasThermal bool
+
+	// virtual is the host virtualization verdict, static for the process:
+	// probed once, nil when unknown.
+	virtualOnce sync.Once
+	virtual     *bool
 }
 
 // New builds an Info. Both seams may be nil: engine then reports false and
@@ -105,7 +117,9 @@ func (i *Info) SetGPUChangeHook(fn func()) {
 
 // Get ports getSystemInfo(): an insertion-ordered object matching Node's
 // literal key order (arch … version, then the conditional distro), with the
-// Go-era `gpu` member slotted alphabetically after `cpu`.
+// Go-era `gpu` member slotted alphabetically after `cpu` and `virtual`
+// after `version`. `virtual` is omitted when it cannot be determined: the
+// dashboard reads a missing field as unknown, never as bare metal.
 func (i *Info) Get() jscanon.Obj {
 	hostname, _ := os.Hostname()
 	engine := false
@@ -137,6 +151,9 @@ func (i *Info) Get() jscanon.Obj {
 		{K: "release", V: release},
 		{K: "uptime", V: uptimeSeconds()},
 		{K: "version", V: Version},
+	}
+	if virtual := i.virtualField(); virtual != nil {
+		info = append(info, jscanon.Field{K: "virtual", V: virtual})
 	}
 
 	if distro != nil {
