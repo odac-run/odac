@@ -144,3 +144,31 @@ func TestCheckLeavesAnAppItsCreateStillOwns(t *testing.T) {
 		t.Fatalf("%d runs once the create let go, want 1", got)
 	}
 }
+
+// TestCheckDoesNotRestartAGitAppItsCreateStartedDuringTheList: a git
+// create started its container outside the processing lock, so nothing
+// marked the list taken before it as too old once the create let go.
+func TestCheckDoesNotRestartAGitAppItsCreateStartedDuringTheList(t *testing.T) {
+	fx := newFixture(t, []any{map[string]any{
+		"id": float64(7), "name": "web", "active": true, "type": "git", "status": "running",
+	}})
+	stale := &staleListDocker{fakeDocker: fx.dock}
+	created := 0
+	stale.during = func() {
+		if !fx.m.tryLockCreating("web") {
+			t.Error("creating lock")
+		}
+		fx.m.startCreatedGitApp(float64(7))
+		fx.dock.mu.Lock()
+		fx.dock.running["web"] = true
+		fx.dock.mu.Unlock()
+		created = fx.dock.runCallCount()
+		fx.m.unlockCreating("web")
+	}
+	fx.m.deps.Docker = stale
+
+	fx.checkAndSettle(t)
+	if got := fx.dock.runCallCount(); got != created {
+		t.Fatalf("%d runs after the create's %d: the pulse restarted it", got, created)
+	}
+}

@@ -228,6 +228,23 @@ func (m *Manager) tryLockCreating(name string) bool {
 	return true
 }
 
+// lockNewName claims the creation slot of a name no app holds, or returns
+// the refusal. The existence check is repeated under the slot: a create of
+// the same name that finished between a caller's first check and its lock
+// has added its record by then.
+func (m *Manager) lockNewName(name string) *api.Result {
+	if !m.tryLockCreating(name) {
+		return res(false, __("App %s is already being created", name))
+	}
+	exists := false
+	m.cfg.View(func() { exists = m.getLocked(name) != nil })
+	if exists {
+		m.unlockCreating(name)
+		return res(false, __("App %s already exists", name))
+	}
+	return nil
+}
+
 func (m *Manager) unlockCreating(name string) {
 	m.mu.Lock()
 	delete(m.creating, name)
@@ -327,9 +344,9 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 		m.clog.Log("createFromRecipe: App %s already exists", name)
 		return res(false, __("App %s already exists", name))
 	}
-	if !m.tryLockCreating(name) {
-		m.clog.Log("createFromRecipe: App %s is already being created", name)
-		return res(false, __("App %s is already being created", name))
+	if refusal := m.lockNewName(name); refusal != nil {
+		m.clog.Log("createFromRecipe: App %s exists or is being created", name)
+		return refusal
 	}
 	defer m.unlockCreating(name)
 	// Under the lock: a create of the same name that ended a moment ago
@@ -578,8 +595,8 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 		}
 	}()
 	for _, key := range orderedKeys {
-		if !m.tryLockCreating(nameMap[key]) {
-			return res(false, __("App %s is already being created", nameMap[key]))
+		if refusal := m.lockNewName(nameMap[key]); refusal != nil {
+			return refusal
 		}
 		locked = append(locked, nameMap[key])
 	}
@@ -829,8 +846,8 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 	if exists {
 		return res(false, __("App %s already exists", name))
 	}
-	if !m.tryLockCreating(name) {
-		return res(false, __("App %s is already being created", name))
+	if refusal := m.lockNewName(name); refusal != nil {
+		return refusal
 	}
 	defer m.unlockCreating(name)
 
@@ -976,7 +993,7 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 
 	m.clog.Log("createFromGit: Starting container...")
 	logCtrl.StartPhase("start_new_container")
-	if err := m.runGitApp(appID, ""); err != nil {
+	if err := m.startCreatedGitApp(appID); err != nil {
 		return fail(err)
 	}
 	logCtrl.EndPhase("start_new_container", true)
@@ -1312,4 +1329,16 @@ func toAnySlice(list []map[string]any) []any {
 		out[i] = e
 	}
 	return out
+}
+
+// startCreatedGitApp starts a new git app under its processing lock, like
+// run does for a recipe: its release is what tells the pulse that a
+// container list taken before it ended is too old to restart the app on.
+func (m *Manager) startCreatedGitApp(id any) error {
+	idNum, _ := id.(float64)
+	if !m.tryLockProcessing(idNum) {
+		return nil
+	}
+	defer m.unlockProcessing(idNum)
+	return m.runGitApp(id, "")
 }

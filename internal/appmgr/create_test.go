@@ -1681,3 +1681,25 @@ func TestCreateBackupDeclaration(t *testing.T) {
 		t.Fatalf("a bad declaration was accepted: %+v", r)
 	}
 }
+
+// TestCreateRechecksTheNameUnderItsLock: a create of the same name that
+// finished between another one's existence check and its lock left two
+// records of one name (and a git create removed the first one's clone).
+func TestCreateRechecksTheNameUnderItsLock(t *testing.T) {
+	fx := newFixture(t, []any{})
+	// The first create's record lands after the second one checked.
+	fx.m.cfg.Mutate(func() {
+		fx.m.apps = append(fx.m.apps, map[string]any{"id": 1, "name": "web", "type": "container"})
+		fx.m.saveAppsLocked()
+	})
+	if refusal := fx.m.lockNewName("web"); refusal == nil || refusal.Status {
+		t.Fatalf("locked a name an app holds: %+v", refusal)
+	}
+	if fx.m.isCreating("web") {
+		t.Fatal("the refused lock stayed held")
+	}
+	if refusal := fx.m.lockNewName("api"); refusal != nil {
+		t.Fatalf("free name: %+v", refusal)
+	}
+	fx.m.unlockCreating("api")
+}
