@@ -289,6 +289,30 @@ func TestSpoolSizeCapDropsOldestFirst(t *testing.T) {
 	}
 }
 
+// TestSpoolFailedWriteCountsItsRows: a write that failed (disk full) lost
+// the drain's rows without a trace, though the proxy had already cleared
+// them.
+func TestSpoolFailedWriteCountsItsRows(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only directory")
+	}
+	dir := t.TempDir()
+	s := NewSpool(dir, SpoolOptions{})
+	if err := s.Write(rawOf("a.test", 0, 1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(dir, 0o500)
+	defer os.Chmod(dir, 0o700)
+	r := rawOf("a.test", 10, 3, 2)
+	r.Dropped.Pageviews = 4
+	if err := s.Write(r); err == nil {
+		t.Fatal("write into a read-only spool succeeded")
+	}
+	if s.pending.Pageviews != 7 || s.pending.Health != 2 {
+		t.Fatalf("pending %+v", s.pending)
+	}
+}
+
 func TestSpoolEmptyWriteStoresNothing(t *testing.T) {
 	dir := t.TempDir()
 	s := NewSpool(dir, SpoolOptions{})
