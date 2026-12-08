@@ -1876,7 +1876,8 @@ func (m *Manager) rollback(j *restoreJournal, holds map[string]AppHold) error {
 
 // holdForRollback holds an app for a recovery, which runs as the server
 // starts: another operation (an interrupted image change being recovered)
-// can hold the app for a moment, so a busy app is asked again.
+// can hold the app for a moment, so a busy app is asked again. A deleted
+// one is not: waiting out every attempt kept restores refused for a minute.
 func (m *Manager) holdForRollback(name string) (AppHold, error) {
 	ctx := context.Background()
 	m.mu.Lock()
@@ -1889,6 +1890,9 @@ func (m *Manager) holdForRollback(name string) (AppHold, error) {
 		var h AppHold
 		if h, err = m.cfg.Control.HoldApp(name); err == nil {
 			return h, nil
+		}
+		if _, exists := m.cfg.Control.AppDefinition(name); !exists {
+			break
 		}
 		if !sleep(ctx, m.t.holdRetry) {
 			break

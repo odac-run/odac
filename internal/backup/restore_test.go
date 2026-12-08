@@ -1094,6 +1094,27 @@ func TestRestoreComparesTheImageAgainOnceHeld(t *testing.T) {
 	}
 }
 
+// TestRecoveryDoesNotWaitForADeletedApp: only a busy app is asked again;
+// waiting out every attempt for a gone one kept restores refused.
+func TestRecoveryDoesNotWaitForADeletedApp(t *testing.T) {
+	h := newHarness(t)
+	newControl(h)
+	h.m.t.holdRetry = time.Hour
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.m.holdForRollback("gone")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a deleted app was held")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("holdForRollback waited for a deleted app")
+	}
+}
+
 // TestRecoveryLeavesAVolumeAloneWhileItsAppCannotBeHeld: the app could be
 // running on it; what was held is abandoned and the journal stays.
 func TestRecoveryLeavesAVolumeAloneWhileItsAppCannotBeHeld(t *testing.T) {
