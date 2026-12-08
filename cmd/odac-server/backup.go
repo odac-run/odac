@@ -261,8 +261,8 @@ func (a appControl) UniqueAppName(base string) string { return a.m.UniqueAppName
 
 func (a appControl) AppsDir() string { return a.m.AppsDir() }
 
-func (a appControl) CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) ([]string, error) {
-	r, err := a.m.CreateRestoredApp(def, name, renames, group)
+func (a appControl) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) ([]string, error) {
+	r, err := a.m.CreateRestoredApp(def, source, name, local, renames, group)
 	if err != nil {
 		return nil, err
 	}

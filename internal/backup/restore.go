@@ -46,8 +46,9 @@ type AppControl interface {
 	// name, stopped and inactive, without anything it would share with
 	// the original (published ports, host networking, devices, the API
 	// grant), its links renamed through renames and its template group
-	// set to group. It reports what it dropped.
-	CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) ([]string, error)
+	// set to group. source is the app's name in the run and local says
+	// the run is this server's own. It reports what it dropped.
+	CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) ([]string, error)
 	// DeleteRestoredApp removes an app a failed restore created, with its
 	// directory.
 	DeleteRestoredApp(name string) error
@@ -1091,6 +1092,9 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 	}
 
 	if p.req.Mode == RestoreNewApp {
+		// Only this server's own run describes the apps of the same name
+		// here.
+		local := p.req.Server == "" || p.req.Server == m.cfg.ServerID
 		renames := map[string]string{}
 		for _, ap := range p.apps {
 			renames[ap.source] = ap.name
@@ -1111,7 +1115,7 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 				g, _ = tpl["group"].(string)
 				g += "-" + group
 			}
-			dropped, err := ctl.CreateRestoredApp(ap.def, ap.name, renames, g)
+			dropped, err := ctl.CreateRestoredApp(ap.def, ap.source, ap.name, local, renames, g)
 			if err != nil {
 				return fmt.Errorf("backup: create app %s: %w", ap.name, err)
 			}

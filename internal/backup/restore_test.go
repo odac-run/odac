@@ -106,8 +106,7 @@ func (c *fakeControl) AppsDir() string {
 	return filepath.Join(c.h.base, "apps")
 }
 
-func (c *fakeControl) CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) ([]string, error) {
-	old, _ := def["name"].(string)
+func (c *fakeControl) CreateRestoredApp(def map[string]any, old, name string, local bool, renames map[string]string, group string) ([]string, error) {
 	src, ok := c.h.apps.BackupApp(old)
 	if !ok {
 		vols, _ := def["volumes"].([]any)
@@ -1007,6 +1006,52 @@ func TestApplyServerRestoreRefusesASymlinkedAppModule(t *testing.T) {
 	}
 	if read(t, outside) != `{"apps":[]}` {
 		t.Fatal("the file behind the symlink was rewritten")
+	}
+}
+
+// TestARefusedServerRestoreLeavesTheLiveStateInPlace: a restored config
+// the apply refuses must leave the server starting on what it had, with
+// its module backups, and a cancel then must not lose anything.
+func TestARefusedServerRestoreLeavesTheLiveStateInPlace(t *testing.T) {
+	base := t.TempDir()
+	live := filepath.Join(base, "config")
+	os.MkdirAll(live, 0o700)
+	os.WriteFile(filepath.Join(live, "app.json"), []byte(`{"apps":[{"name":"live"}]}`), 0o600)
+	os.MkdirAll(filepath.Join(base, ".bak"), 0o700)
+	bak := filepath.Join(base, ".bak", "app.json.bak")
+	os.WriteFile(bak, []byte(`{"apps":[]}`), 0o600)
+	stage := stageByHand(t, base, nil)
+	os.Symlink(filepath.Join(t.TempDir(), "x"), filepath.Join(stage, "app.json"))
+
+	if _, err := ApplyServerRestore(base); err == nil {
+		t.Fatal("a symlinked app module was applied")
+	}
+	if read(t, filepath.Join(live, "app.json")) != `{"apps":[{"name":"live"}]}` {
+		t.Fatal("the live config was set aside by a refused restore")
+	}
+	if _, err := os.Stat(bak); err != nil {
+		t.Fatalf("a module backup was dropped by a refused restore: %v", err)
+	}
+	if err := CancelServerRestore(base); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, filepath.Join(live, "app.json")) != `{"apps":[{"name":"live"}]}` {
+		t.Fatal("the cancel lost the live config")
+	}
+}
+
+// TestCancelKeepsStateAStartSetAside: previous holds the only copy of what
+// a start that failed after setting it aside replaced.
+func TestCancelKeepsStateAStartSetAside(t *testing.T) {
+	base := t.TempDir()
+	stage := stageByHand(t, base, nil)
+	prev := filepath.Join(filepath.Dir(stage), "previous", "config")
+	os.MkdirAll(prev, 0o700)
+	if err := CancelServerRestore(base); err == nil {
+		t.Fatal("a restore with state set aside was cancelled")
+	}
+	if _, err := os.Stat(prev); err != nil {
+		t.Fatalf("the state set aside is gone: %v", err)
 	}
 }
 

@@ -175,10 +175,13 @@ func CancelServerRestore(base string) error {
 	if err != nil || sr == nil {
 		return err
 	}
-	if len(sr.Applied) > 0 {
+	stage := filepath.Join(serverRestoreRoot(base), sr.ID)
+	// A start that set live state aside under previous and then failed has
+	// not applied anything yet, but that state is only there now.
+	if set, err := os.ReadDir(filepath.Join(stage, "previous")); len(sr.Applied) > 0 || len(set) > 0 || (err != nil && !errors.Is(err, os.ErrNotExist)) {
 		return errors.New("backup: the staged server restore is being applied")
 	}
-	if err := os.RemoveAll(filepath.Join(serverRestoreRoot(base), sr.ID)); err != nil {
+	if err := os.RemoveAll(stage); err != nil {
 		return err
 	}
 	return os.Remove(pendingFile(base))
@@ -214,19 +217,37 @@ func ApplyServerRestore(base string) (*ServerRestore, error) {
 				return nil, fmt.Errorf("backup: %s is neither staged nor live: %w", name, err)
 			}
 		} else {
-			if _, err := os.Lstat(kept); errors.Is(err, os.ErrNotExist) {
-				if err := os.Rename(live, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return nil, fmt.Errorf("backup: set %s aside: %w", live, err)
-				}
-			}
+			_, kerr := os.Lstat(kept)
+			aside := !errors.Is(kerr, os.ErrNotExist)
+			// The copy is fixed while the live state is still in place: one
+			// it refuses must leave the server starting on what it had,
+			// not on an empty config.
 			if name == "config" {
-				if err := fixRestoredConfig(base, staged, kept); err != nil {
+				own := live
+				if aside {
+					own = kept
+				}
+				if err := fixRestoredConfig(staged, own); err != nil {
 					return nil, err
 				}
 			}
+			moved := false
+			if !aside {
+				if err := os.Rename(live, kept); err == nil {
+					moved = true
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return nil, fmt.Errorf("backup: set %s aside: %w", live, err)
+				}
+			}
 			if err := os.Rename(staged, live); err != nil {
+				if moved {
+					os.Rename(kept, live)
+				}
 				return nil, fmt.Errorf("backup: swap in %s: %w", live, err)
 			}
+		}
+		if name == "config" {
+			dropReplacedBackups(base)
 		}
 		sr.Applied = append(sr.Applied, name)
 		if err := writeJSON(pendingFile(base), sr); err != nil {
@@ -241,12 +262,10 @@ func ApplyServerRestore(base string) (*ServerRestore, error) {
 
 // fixRestoredConfig keeps this server's own modules and stops every
 // restored app (dropping what its record says about the old server's
-// images, machineLocalAppFields), and drops the backups of the replaced
-// modules, which would otherwise stand in for a restored module that does
-// not parse. config is the restored copy, fixed before it is swapped in;
-// what it holds came out of a repository, so no file in it is written or
-// read through a symlink.
-func fixRestoredConfig(base, config, previous string) error {
+// images, machineLocalAppFields). config is the restored copy, fixed before
+// it is swapped in; what it holds came out of a repository, so no file in it
+// is written or read through a symlink.
+func fixRestoredConfig(config, previous string) error {
 	for _, mod := range keptModules {
 		raw, err := os.ReadFile(filepath.Join(previous, mod+".json"))
 		switch {
@@ -257,14 +276,6 @@ func fixRestoredConfig(base, config, previous string) error {
 		default:
 			if err := replaceFile(filepath.Join(config, mod+".json"), raw); err != nil {
 				return err
-			}
-		}
-	}
-	if list, err := os.ReadDir(filepath.Join(base, ".bak")); err == nil {
-		for _, e := range list {
-			mod := strings.TrimSuffix(e.Name(), ".json.bak")
-			if mod != e.Name() && !slices.Contains(keptModules, mod) {
-				os.Remove(filepath.Join(base, ".bak", e.Name()))
 			}
 		}
 	}
@@ -301,6 +312,23 @@ func fixRestoredConfig(base, config, previous string) error {
 		return err
 	}
 	return replaceFile(appFile, out)
+}
+
+// dropReplacedBackups removes the backups of the modules a restored config
+// replaced, which would otherwise stand in for a restored module that does
+// not parse. It runs only once the restored config is live: before that,
+// they are what recovers the live one.
+func dropReplacedBackups(base string) {
+	list, err := os.ReadDir(filepath.Join(base, ".bak"))
+	if err != nil {
+		return
+	}
+	for _, e := range list {
+		mod := strings.TrimSuffix(e.Name(), ".json.bak")
+		if mod != e.Name() && !slices.Contains(keptModules, mod) {
+			os.Remove(filepath.Join(base, ".bak", e.Name()))
+		}
+	}
 }
 
 // replaceFile gives name new contents through a rename, which replaces a

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"odac/internal/api"
+	"odac/internal/backup/plainfile"
 	"odac/internal/netmode"
 	"odac/internal/ports"
 )
@@ -246,7 +247,13 @@ type RestoredApp struct {
 // restored to their new names: env.linked follows them, and so does
 // every env value that names an old one as a host (see renameHosts).
 // group is the template group the copy joins instead of its original's.
-func (m *Manager) CreateRestoredApp(def map[string]any, name string, renames map[string]string, group string) (*RestoredApp, error) {
+// source is the app's name in the run, which the definition's own name
+// does not override; local says the run is this server's, the only case in
+// which an app named source here is the one the definition describes: only
+// then are its config files copied, and only then may a link outside the
+// group stay, since on another server's run it would name whatever app has
+// that name here and hand it its secrets.
+func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) (*RestoredApp, error) {
 	if !validAppName(name) {
 		return nil, fmt.Errorf("invalid app name %q", name)
 	}
@@ -254,7 +261,7 @@ func (m *Manager) CreateRestoredApp(def map[string]any, name string, renames map
 	if err != nil {
 		return nil, err
 	}
-	old, _ := rec["name"].(string)
+	old := source
 	switch typ, _ := rec["type"].(string); typ {
 	case "container":
 	case "git":
@@ -300,6 +307,11 @@ func (m *Manager) CreateRestoredApp(def map[string]any, name string, renames map
 	if tpl, _ := rec["template"].(map[string]any); tpl != nil && group != "" {
 		tpl["group"] = group
 	}
+	if !local {
+		for _, l := range dropForeignLinks(rec, renames) {
+			drop("the link to %s, which is not part of the restore", l)
+		}
+	}
 	renameEnv(rec, renames)
 
 	appsPath := m.appsPath()
@@ -320,13 +332,14 @@ func (m *Manager) CreateRestoredApp(def map[string]any, name string, renames map
 			if configFile(appsPath, host) {
 				// Only the copied app's own file, never another app's,
 				// and never through a symlink.
-				if !ownConfigFile(appsPath, old, host) {
+				src, ok := ownConfigFile(appsPath, old, host)
+				if !local || !ok {
 					drop("the config file %s, which is not on this server", container)
 					continue
 				}
 				rel := relocate(host, old, container)
 				dst := filepath.Join(appDir, rel)
-				copies = append(copies, [2]string{host, dst})
+				copies = append(copies, [2]string{src, dst})
 				vm["host"] = dst
 				kept = append(kept, vm)
 				continue
@@ -362,7 +375,7 @@ func (m *Manager) CreateRestoredApp(def map[string]any, name string, renames map
 		return nil, err
 	}
 	for _, c := range copies {
-		if err := copyFile(c[0], c[1]); err != nil {
+		if err := copyFile(appsPath, c[0], c[1]); err != nil {
 			os.RemoveAll(appDir)
 			return nil, fmt.Errorf("copy config file: %w", err)
 		}
@@ -422,43 +435,30 @@ func relocate(host, old, container string) string {
 	return filepath.Join("volumes", slug)
 }
 
-// ownConfigFile reports whether host is a regular file below
-// <apps>/<old>/configs reached without a symlink.
-func ownConfigFile(appsPath, old, host string) bool {
+// ownConfigFile returns host's path relative to appsPath when it is a
+// regular file below <apps>/<old>/configs reached without a symlink.
+func ownConfigFile(appsPath, old, host string) (string, bool) {
 	rel, err := filepath.Rel(appsPath, host)
-	if err != nil || old == "" {
-		return false
+	if err != nil || old == "" || !filepath.IsLocal(rel) {
+		return "", false
 	}
 	parts := strings.Split(rel, string(filepath.Separator))
 	if len(parts) < 3 || parts[0] != old || parts[1] != "configs" {
-		return false
+		return "", false
 	}
-	cur := appsPath
-	for i, name := range parts {
-		cur = filepath.Join(cur, name)
-		st, err := os.Lstat(cur)
-		if err != nil || st.Mode()&os.ModeSymlink != 0 {
-			return false
-		}
-		if i == len(parts)-1 {
-			return st.Mode().IsRegular()
-		}
-		if !st.IsDir() {
-			return false
-		}
+	f, err := plainfile.OpenBelow(appsPath, rel)
+	if err != nil {
+		return "", false
 	}
-	return false
+	f.Close()
+	return rel, true
 }
 
-func copyFile(src, dst string) error {
-	lst, err := os.Lstat(src)
-	if err != nil {
-		return err
-	}
-	if !lst.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", src)
-	}
-	in, err := os.Open(src)
+// copyFile copies the file at rel below appsPath to dst. The source app
+// keeps running, so it is opened again without following a symlink at any
+// step rather than trusted from the check before.
+func copyFile(appsPath, rel, dst string) error {
+	in, err := plainfile.OpenBelow(appsPath, rel)
 	if err != nil {
 		return err
 	}
@@ -466,9 +466,6 @@ func copyFile(src, dst string) error {
 	st, err := in.Stat()
 	if err != nil {
 		return err
-	}
-	if !os.SameFile(lst, st) {
-		return fmt.Errorf("%s changed while it was opened", src)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -482,6 +479,29 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	return out.Close()
+}
+
+// dropForeignLinks removes the record's links to apps the restore does not
+// create, and returns them.
+func dropForeignLinks(rec map[string]any, renames map[string]string) []string {
+	env, _ := rec["env"].(map[string]any)
+	if !isNewEnvStructure(env) {
+		return nil
+	}
+	linked, _ := env["linked"].([]any)
+	var dropped []string
+	kept := make([]any, 0, len(linked))
+	for _, l := range linked {
+		if s, ok := l.(string); ok && renames[s] != "" {
+			kept = append(kept, l)
+			continue
+		}
+		dropped = append(dropped, fmt.Sprint(l))
+	}
+	if linked != nil {
+		env["linked"] = kept
+	}
+	return dropped
 }
 
 // renameEnv points the record's links and env values at the group's new
@@ -579,12 +599,16 @@ func userinfo(s string, i int) bool {
 }
 
 // hostEnd: the end of the value, or a port, path, query or list separator.
+// A ":" that starts "://" ends a scheme, not a host: an app named postgres
+// must not rename the scheme of "postgres://...".
 func hostEnd(s string, j int) bool {
 	if j == len(s) {
 		return true
 	}
 	switch s[j] {
-	case ':', '/', '?', ',', ';', ' ':
+	case ':':
+		return !strings.HasPrefix(s[j:], "://")
+	case '/', '?', ',', ';', ' ':
 		return true
 	}
 	return false
