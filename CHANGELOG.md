@@ -1,3 +1,31 @@
+### ✨ What's New
+
+- **sysinfo:** report host temperatures and whether the host is a VM
+
+### 📚 Documentation
+
+- update README to include new cookieless HTTP analytics feature
+
+### 🛠️ Fixes & Improvements
+
+- **analytics:** fetch no GeoIP with analytics off and count failed spool writes
+- **analytics:** hash the GeoIP download as served
+- **appmgr:** recheck an app name under its create lock and start git apps locked
+- **appmgr:** scope template rollback and app-created links to the caller
+- **backup:** do not wait for a deleted app during restore recovery
+- **backup:** keep restores isolated and the live server state safe
+- **backup:** pin ClickHouse restore paths and keep in_use from init
+- **docker:** feed long dump stdin beside the reader
+- **docker:** keep a dump's first stderr lines and the error a tail cuts into
+- **hub:** forget an unsigned disconnect reason once another frame follows
+- **server:** stop analytics on shutdown so a started drain is saved
+
+
+
+---
+
+Powered by [⚡ ODAC](https://odac.run)
+
 ---
 
 Powered by [⚡ ODAC](https://odac.run)
