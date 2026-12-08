@@ -85,6 +85,22 @@ func (gs *geoServer) installer(t *testing.T) *GeoInstaller {
 	return NewGeoInstaller(filepath.Join(t.TempDir(), "geo"), gs.Client(), fakeVerify)
 }
 
+func TestGeoInstallHashesAGzipContentEncodingAsServed(t *testing.T) {
+	v1 := gz(t, []byte(mmdbFake+"v1"))
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Write(v1)
+	}))
+	t.Cleanup(srv.Close)
+	g := NewGeoInstaller(filepath.Join(t.TempDir(), "geo"), srv.Client(), fakeVerify)
+	if err := g.Install(context.Background(), Geo{URL: srv.URL + "/v1.mmdb.gz", SHA256: sum(v1), Version: "2026-11"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(g.Path()); string(b) != mmdbFake+"v1" {
+		t.Fatalf("installed %q", b)
+	}
+}
+
 func TestGeoInstallGzipByRename(t *testing.T) {
 	gs := newGeoServer(t)
 	g := gs.installer(t)

@@ -107,6 +107,9 @@ func (g *GeoInstaller) Install(ctx context.Context, rel Geo) error {
 	if err != nil {
 		return err
 	}
+	// The hash is of the bytes as served: a transport that asked for gzip
+	// would unpack a Content-Encoding body before it is hashed.
+	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := g.client.Do(req)
 	if err != nil {
 		return err
