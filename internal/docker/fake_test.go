@@ -47,6 +47,9 @@ type fakeAPI struct {
 	// chunk of stdin as it reads it, like a client answering queries,
 	// until it has read that many bytes.
 	echoStdin int
+	// stderrFirst is what an attached container writes to stderr as soon
+	// as the stream opens, before anything else.
+	stderrFirst []byte
 
 	pingErr error
 
@@ -244,7 +247,17 @@ func (f *fakeAPI) ContainerAttach(_ context.Context, id string, o container.Atta
 	f.mu.Lock()
 	capture := f.captureStdin && o.Stdin
 	echo := f.echoStdin
+	first := f.stderrFirst
 	f.mu.Unlock()
+	if first != nil {
+		go func() {
+			defer server.Close()
+			var buf bytes.Buffer
+			stdcopy.NewStdWriter(&buf, stdcopy.Stderr).Write(first)
+			server.Write(buf.Bytes())
+		}()
+		return types.NewHijackedResponse(client, ""), nil
+	}
 	if echo > 0 && o.Stdin {
 		go func() {
 			defer server.Close()

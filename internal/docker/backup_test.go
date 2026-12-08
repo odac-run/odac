@@ -508,8 +508,7 @@ func TestEnsureNetworkCreatesOnceUnderConcurrentStarts(t *testing.T) {
 // TestStderrKeepsMatchingLinesPastTheTail: an error early in a long load
 // scrolled out of the tail and the load read as clean.
 func TestStderrKeepsMatchingLinesPastTheTail(t *testing.T) {
-	tb := NewStderrTail(64)
-	tb.setKeep(func(l string) bool { return strings.Contains(l, "ERROR:") })
+	tb := &tailBuffer{max: 64, keep: func(l string) bool { return strings.Contains(l, "ERROR:") }}
 	tb.Write([]byte("psql: ERROR:  boom\n"))
 	for range 20 {
 		tb.Write([]byte("WARNING: noise noise noise\n"))
@@ -520,4 +519,36 @@ func TestStderrKeepsMatchingLinesPastTheTail(t *testing.T) {
 	if strings.Count(out, "ERROR:  boom") != 1 || strings.Count(out, "ERROR:  late one") != 1 {
 		t.Fatalf("stderr %q", out)
 	}
+}
+
+// TestStderrKeepsALineTheTailCutsInto: the tail began inside an error
+// line, so it held the line without its ERROR: prefix and the line was
+// not printed in full either.
+func TestStderrKeepsALineTheTailCutsInto(t *testing.T) {
+	tb := &tailBuffer{max: 16, keep: func(l string) bool { return strings.HasPrefix(l, "ERROR:") }}
+	tb.Write([]byte("ERROR:  relation already exists\n"))
+	if out := tb.String(); !strings.HasPrefix(out, "ERROR:  relation already exists\n") {
+		t.Fatalf("stderr %q", out)
+	}
+}
+
+// TestDumpKeepsStderrFromTheFirstByte: the tail's settings were applied
+// after the container started, so a load that failed at once (no stdin
+// to wait for) wrote its error past them.
+func TestDumpKeepsStderrFromTheFirstByte(t *testing.T) {
+	f := newFakeAPI()
+	f.stderrFirst = []byte("FATAL:  early\n")
+	c := New(f, Options{})
+	d, err := c.StartDump(context.Background(), DumpSpec{
+		Image: "postgres:17", App: "db", Cmd: []string{"psql"}, Limits: helperLimits(), StderrTail: 4,
+		StderrLines: func(l string) bool { return strings.HasPrefix(l, "FATAL:") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, d)
+	if out := d.Stderr(); !strings.Contains(out, "FATAL:  early") {
+		t.Fatalf("stderr %q", out)
+	}
+	d.Close()
 }
