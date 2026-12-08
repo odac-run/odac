@@ -261,6 +261,16 @@ func (c *wsClient) noteCloseReason(reason string, trusted bool) {
 	c.mu.Unlock()
 }
 
+// forgetUnsignedReason drops an unsigned reason once another frame follows
+// it, so a later 1008 (a bad signature, say) never acts on it.
+func (c *wsClient) forgetUnsignedReason() {
+	c.mu.Lock()
+	if !c.closeTrusted {
+		c.closeReason = ""
+	}
+	c.mu.Unlock()
+}
+
 // resetBackoff clears any pending reconnect window and the suspended
 // streak: fresh credentials from `odac link` connect on the next tick.
 func (c *wsClient) resetBackoff() {

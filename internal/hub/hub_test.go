@@ -1142,6 +1142,24 @@ func TestTokenInvalidKickClearsAndStops(t *testing.T) {
 	fx.expectNoDial(t)
 }
 
+func TestUnsignedReasonGoesWithTheNextFrame(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+
+	raw, _ := json.Marshal(map[string]any{"type": "disconnect", "reason": "token_invalid", "timestamp": time.Now().Unix()})
+	fx.cloud.sendRaw(t, raw)
+	fx.cloud.sendRaw(t, []byte(`{"type":"ping"}`))
+	fx.cloud.mu.Lock()
+	conn := fx.cloud.conns[len(fx.cloud.conns)-1]
+	fx.cloud.mu.Unlock()
+	conn.Close(websocket.StatusPolicyViolation, "bad signature")
+	waitFor(t, "close", func() bool { return !fx.h.ws.connected() })
+	if fx.cfg.Get("hub") == nil {
+		t.Fatal("a 1008 after another frame acted on an earlier unsigned token_invalid")
+	}
+}
+
 func TestUnsignedReasonNeedsPolicyClose(t *testing.T) {
 	fx := newHubFixture(t)
 	fx.connect()
