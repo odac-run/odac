@@ -35,7 +35,7 @@ func event(site, path string, status int, at time.Time, d time.Duration) *Event 
 	return &Event{
 		Site: site,
 		Record: &Record{
-			Start: at, Duration: d, Status: status, Path: path, Method: "GET", Host: site,
+			Start: at, Duration: d, TTFB: d, Status: status, Path: path, Method: "GET", Host: site,
 			ContentType: "text/html; charset=utf-8", Bytes: 100,
 		},
 	}

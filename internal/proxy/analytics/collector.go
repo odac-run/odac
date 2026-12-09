@@ -61,7 +61,8 @@ var LatencyBounds = [...]time.Duration{
 }
 
 // HealthRow counts one site's responses of one path, status and kind in one bucket
-// (§9.6). DurationMS is the sum over Count requests.
+// (§9.6). DurationMS and Latency measure Record.TTFB; DurationMS is the sum over Count
+// requests.
 type HealthRow struct {
 	T          int64                          `json:"t"`
 	Bucket     int                            `json:"bucket"`
@@ -341,7 +342,7 @@ func (c *Collector) Observe(ev *Event) {
 	// status it would reject.
 	if status >= 100 && status <= 599 {
 		kind := kindOf(rec.ContentType, p)
-		c.addHealth(b, p, rowKey{status: status, kind: kind}, rec.Bytes, rec.Duration)
+		c.addHealth(b, p, rowKey{status: status, kind: kind}, rec.Bytes, rec.TTFB)
 		if ev.Agent.Bot && ev.Agent.BotName != "" {
 			c.addBot(b, botKey{ev.Agent.BotGroup, ev.Agent.BotName}, p, status, ev.Country)
 		}

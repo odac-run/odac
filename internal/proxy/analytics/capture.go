@@ -34,7 +34,15 @@ const (
 type Record struct {
 	Start    time.Time
 	Duration time.Duration
-	Bytes    int64 // response body bytes written to the client, after compression
+
+	// TTFB is how long the client waited for the answer: until the final status was
+	// written or the connection was hijacked (a WebSocket's 101), the whole Duration when
+	// neither happened. Health latency reads it, because Duration of a WebSocket, an SSE
+	// stream or a download is the connection's lifetime and ranked those as the slowest
+	// paths of a site.
+	TTFB time.Duration
+
+	Bytes int64 // response body bytes written to the client, after compression
 
 	// Status is the final status the client got: StatusDropped for a refused
 	// connection, 101 for a protocol switch, 0 when the handler died before any
@@ -171,6 +179,9 @@ func (c *Capture) serve(w http.ResponseWriter, r *http.Request, next http.Handle
 func (c *Capture) finish(cw *captureWriter) {
 	rec := &cw.rec
 	rec.Duration = time.Since(rec.Start)
+	if rec.Status == 0 && !cw.hijacked {
+		rec.TTFB = rec.Duration
+	}
 	switch {
 	case cw.dropped:
 		rec.Status = StatusDropped
@@ -269,7 +280,10 @@ func (cw *captureWriter) FlushError() error {
 // HTTP/2 and HTTP/3 streams, the answer the caller would have had without the capture.
 func (cw *captureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, brw, err := http.NewResponseController(cw.w).Hijack()
-	if err == nil {
+	if err == nil && !cw.hijacked {
+		if cw.rec.Status == 0 {
+			cw.rec.TTFB = time.Since(cw.rec.Start)
+		}
 		cw.hijacked = true
 	}
 	return conn, brw, err
@@ -281,6 +295,7 @@ func (cw *captureWriter) Unwrap() http.ResponseWriter {
 
 func (cw *captureWriter) final(code int) {
 	h := cw.w.Header()
+	cw.rec.TTFB = time.Since(cw.rec.Start)
 	cw.rec.Status = code
 	cw.rec.ContentType = first(h, "Content-Type")
 	cw.rec.Signals = responseSignals(cw.rec.Signals, h)
