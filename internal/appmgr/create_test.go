@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1702,4 +1703,31 @@ func TestCreateRechecksTheNameUnderItsLock(t *testing.T) {
 		t.Fatalf("free name: %+v", refusal)
 	}
 	fx.m.unlockCreating("api")
+}
+
+// Every build attempt trims the engine's build cache, a failed one too, and
+// a low disk empties it.
+func TestBuildAttemptsTrimTheBuildCache(t *testing.T) {
+	fx := newFixture(t, []any{map[string]any{
+		"id": float64(1), "name": "app", "type": "git", "url": "https://github.com/a/b.git",
+	}})
+	if r := fx.m.Redeploy(RedeployPayload{Container: "app"}); !r.Status {
+		t.Fatalf("redeploy failed: %v", r.Message)
+	}
+	fx.waitIdle(t)
+
+	fx.dock.mu.Lock()
+	fx.dock.buildErr = errTest
+	fx.dock.diskFree, fx.dock.diskTotal, fx.dock.diskKnown = 9, 100, true
+	fx.dock.mu.Unlock()
+	if r := fx.m.Redeploy(RedeployPayload{Container: "app"}); r.Status {
+		t.Fatal("expected the build to fail")
+	}
+	fx.waitIdle(t)
+
+	fx.dock.mu.Lock()
+	defer fx.dock.mu.Unlock()
+	if want := []bool{false, true}; !slices.Equal(fx.dock.cachePrunes, want) {
+		t.Errorf("cache prunes = %v, want %v", fx.dock.cachePrunes, want)
+	}
 }

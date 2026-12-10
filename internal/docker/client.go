@@ -27,9 +27,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/build"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
@@ -101,6 +103,7 @@ type API interface {
 	ImageRemove(ctx context.Context, imageID string, options image.RemoveOptions) ([]image.DeleteResponse, error)
 	ImageTag(ctx context.Context, source, target string) error
 	ImagesPrune(ctx context.Context, pruneFilter filters.Args) (image.PruneReport, error)
+	BuildCachePrune(ctx context.Context, opts build.CachePruneOptions) (*build.CachePruneReport, error)
 	NetworkList(ctx context.Context, options network.ListOptions) ([]network.Summary, error)
 	NetworkCreate(ctx context.Context, name string, options network.CreateOptions) (network.CreateResponse, error)
 	NetworkConnect(ctx context.Context, networkID, containerID string, config *network.EndpointSettings) error
@@ -198,9 +201,15 @@ type Client struct {
 	// ImageVersionMeta), one inspect per ID.
 	images imageInfoCache
 
-	// dockerRoot is the engine's DockerRootDir once read (DataRootSpace);
+	// dockerRoot is the engine's DockerRootDir once read (DataRootSpace),
+	// logDriver its default logging driver from the same docker info;
 	// guarded by mu.
 	dockerRoot string
+	logDriver  string
+
+	appLogMaxSize  int64
+	buildCacheKeep int64
+	cachePruning   atomic.Bool
 
 	// appNames resolves managed app names for CreateTerminalSession
 	// (injected by main; see SetAppNames).
@@ -219,6 +228,12 @@ type Options struct {
 	HostRoot string
 	// LogsRoot is where per-app logs live, e.g. <baseDir>/logs.
 	LogsRoot string
+	// AppLogMaxSize caps each app container's json-file log in bytes; zero
+	// or negative leaves the engine's default (ODAC_APP_LOG_MAX_SIZE).
+	AppLogMaxSize int64
+	// BuildCacheKeep is the build cache a trim leaves, negative never
+	// trimming (ODAC_BUILD_CACHE_MAX).
+	BuildCacheKeep int64
 }
 
 // Connect builds a Client over the real Docker engine (env-configured, API
@@ -235,12 +250,14 @@ func Connect(opts Options) (*Client, error) {
 // once, mirroring Node's constructor-time ping.
 func New(api API, opts Options) *Client {
 	c := &Client{
-		api:          api,
-		log:          logx.New("Container"),
-		hostRoot:     opts.HostRoot,
-		logsRoot:     opts.LogsRoot,
-		activeBuilds: map[string]bool{},
-		buildLoggers: map[string]*applog.Logger{},
+		api:            api,
+		log:            logx.New("Container"),
+		hostRoot:       opts.HostRoot,
+		logsRoot:       opts.LogsRoot,
+		appLogMaxSize:  opts.AppLogMaxSize,
+		buildCacheKeep: opts.BuildCacheKeep,
+		activeBuilds:   map[string]bool{},
+		buildLoggers:   map[string]*applog.Logger{},
 	}
 	if _, err := api.Ping(context.Background()); err == nil {
 		c.available = true
@@ -764,6 +781,7 @@ func (c *Client) RunApp(name string, options RunOptions, buildLog BuildLog, isCa
 		CapAdd:        kernelSpec.caps,
 		Sysctls:       kernelSpec.sysctls,
 		ShmSize:       shmSize,
+		LogConfig:     c.appLogConfig(),
 	}
 
 	created, err := c.api.ContainerCreate(ctx, cfg, hostCfg, nil, nil, name)

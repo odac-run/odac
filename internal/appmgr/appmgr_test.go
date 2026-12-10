@@ -54,6 +54,7 @@ type fakeDocker struct {
 	removed       []string
 	removedImages []string
 	prunedImages  bool
+	cachePrunes   []bool
 	renames       [][2]string
 	renameErr     error
 
@@ -222,6 +223,12 @@ func (f *fakeDocker) PruneDanglingImages() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.prunedImages = true
+}
+
+func (f *fakeDocker) PruneBuildCache(lowDisk bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cachePrunes = append(f.cachePrunes, lowDisk)
 }
 
 func (f *fakeDocker) Rename(oldName, newName string) error {

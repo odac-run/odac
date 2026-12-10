@@ -694,6 +694,7 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 	// Step 2: rebuild the image (app still running on the old one).
 	m.set(idNum, map[string]any{"status": "building"})
 	built, err := m.deps.Docker.Build(appDir, imageName, name, override, logCtrl)
+	m.trimBuildCache()
 	recordBuildRuntime(logCtrl, built)
 	if err != nil {
 		return fail(err)

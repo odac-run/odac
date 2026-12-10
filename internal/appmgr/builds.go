@@ -245,6 +245,14 @@ func (m *Manager) retainBuilds(name, keepID string, fresh bool) {
 	}
 }
 
+// trimBuildCache bounds the engine's build cache after a build attempt,
+// failed ones included since they cache layers too, emptying it on a low
+// disk. It runs in the background: a prune can take seconds and the deploy
+// has nothing to wait for.
+func (m *Manager) trimBuildCache() {
+	m.spawn(func() { m.deps.Docker.PruneBuildCache(m.engineDiskLow()) })
+}
+
 // engineDiskLow reports whether the disk holding Docker's data root has
 // less than lowDiskFraction free. Unknown is not low: retention then keeps
 // the normal count, and the engine's own errors report a full disk.

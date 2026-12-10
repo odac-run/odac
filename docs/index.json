@@ -83,6 +83,10 @@
         {
           "file": "11-shared-memory.md",
           "title": "Shared Memory"
+        },
+        {
+          "file": "12-disk-usage.md",
+          "title": "Disk Usage"
         }
       ]
     },

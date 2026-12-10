@@ -78,8 +78,10 @@ func main() {
 	// exactly like Node's constructor-time ping; a docker-less host keeps a
 	// non-nil but unavailable client and every operation no-ops.
 	containers, err := docker.Connect(docker.Options{
-		HostRoot: os.Getenv("ODAC_HOST_ROOT"),
-		LogsRoot: filepath.Join(baseDir, "logs"),
+		HostRoot:       os.Getenv("ODAC_HOST_ROOT"),
+		LogsRoot:       filepath.Join(baseDir, "logs"),
+		AppLogMaxSize:  sizeEnv(log, "ODAC_APP_LOG_MAX_SIZE", docker.DefaultAppLogMaxSize),
+		BuildCacheKeep: sizeEnv(log, "ODAC_BUILD_CACHE_MAX", docker.DefaultBuildCacheKeep),
 	})
 	if err != nil {
 		// Client construction only fails on malformed DOCKER_HOST-style env;
@@ -489,4 +491,15 @@ func moduleBinDir() string {
 		exe = resolved
 	}
 	return filepath.Dir(exe)
+}
+
+// sizeEnv reads a size setting from the environment, falling back to def
+// with an error line when the value cannot be read.
+func sizeEnv(log *logx.Logger, name string, def int64) int64 {
+	size, err := docker.SizeSetting(os.Getenv(name), def)
+	if err != nil {
+		log.Error("Ignoring %s: %s", name, err.Error())
+		return def
+	}
+	return size
 }

@@ -905,6 +905,7 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 
 	m.clog.Log("createFromGit: Building image...")
 	built, err := m.deps.Docker.Build(appDir, imageName, name, override, logCtrl)
+	m.trimBuildCache()
 	recordBuildRuntime(logCtrl, built)
 	if err != nil {
 		return fail(err)

@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/build"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
@@ -59,6 +60,12 @@ type fakeAPI struct {
 	// info answers docker-info calls; infoErr wins when set.
 	info    system.Info
 	infoErr error
+	// infoCalls counts docker-info calls.
+	infoCalls int
+
+	// cachePrunes records each build cache prune; cachePruneErr fails them.
+	cachePrunes   []build.CachePruneOptions
+	cachePruneErr error
 
 	// images that "exist locally".
 	images map[string]image.InspectResponse
@@ -135,7 +142,18 @@ func (f *fakeAPI) Ping(context.Context) (types.Ping, error) {
 func (f *fakeAPI) Info(context.Context) (system.Info, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.infoCalls++
 	return f.info, f.infoErr
+}
+
+func (f *fakeAPI) BuildCachePrune(_ context.Context, opts build.CachePruneOptions) (*build.CachePruneReport, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cachePrunes = append(f.cachePrunes, opts)
+	if f.cachePruneErr != nil {
+		return nil, f.cachePruneErr
+	}
+	return &build.CachePruneReport{SpaceReclaimed: 1}, nil
 }
 
 func (f *fakeAPI) ContainerCreate(_ context.Context, cfg *container.Config, hc *container.HostConfig, _ *network.NetworkingConfig, _ *ocispec.Platform, name string) (container.CreateResponse, error) {

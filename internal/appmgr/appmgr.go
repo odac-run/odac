@@ -54,6 +54,7 @@ type Docker interface {
 	Remove(name string)
 	RemoveImage(imageName string)
 	PruneDanglingImages()
+	PruneBuildCache(lowDisk bool)
 	Rename(oldName, newName string) error
 	StreamLogs(name string, since time.Time, stdout, stderr io.Writer) (stop func(), err error)
 	IsRunning(name string) bool
