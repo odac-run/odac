@@ -10,10 +10,11 @@ import (
 
 // OpenBelow opens the regular file at rel below root for reading.
 func OpenBelow(root, rel string) (*os.File, error) {
-	if !filepath.IsLocal(rel) {
-		return nil, fmt.Errorf("plainfile: %s is not below %s", rel, root)
+	clean, err := below(root, rel)
+	if err != nil {
+		return nil, err
 	}
-	f, err := os.Open(filepath.Join(root, rel))
+	f, err := os.Open(filepath.Join(root, clean))
 	if err != nil {
 		return nil, err
 	}
@@ -26,8 +27,9 @@ func OpenBelow(root, rel string) (*os.File, error) {
 
 // RemoveAllBelow removes rel below root and everything inside it.
 func RemoveAllBelow(root, rel string) error {
-	if !filepath.IsLocal(rel) {
-		return fmt.Errorf("plainfile: %s is not below %s", rel, root)
+	clean, err := below(root, rel)
+	if err != nil {
+		return err
 	}
-	return os.RemoveAll(filepath.Join(root, rel))
+	return os.RemoveAll(filepath.Join(root, clean))
 }

@@ -13,6 +13,21 @@ import (
 // ErrNotRegular is a file that is a FIFO, a device or a directory.
 var ErrNotRegular = errors.New("not a regular file")
 
+// maxRemoveDepth bounds how deep RemoveAllBelow descends. Each level holds a
+// descriptor open, and the tree is written by a container that may be
+// hostile; ClickHouse's shadow and staging trees are about six levels deep.
+const maxRemoveDepth = 128
+
+// below returns rel cleaned when it names an entry strictly below root.
+// filepath.IsLocal accepts ".", "./" and "a/..", which name root itself.
+func below(root, rel string) (string, error) {
+	clean := filepath.Clean(rel)
+	if !filepath.IsLocal(rel) || clean == "." {
+		return "", fmt.Errorf("plainfile: %s is not below %s", rel, root)
+	}
+	return clean, nil
+}
+
 // ReadSmall returns the contents of the regular file at path, refusing a
 // symlink, any other kind of file and one larger than max bytes.
 func ReadSmall(path string, max int64) ([]byte, error) {

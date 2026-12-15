@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 )
@@ -65,5 +66,47 @@ func TestRemoveAllBelowNeverFollowsASymlink(t *testing.T) {
 	}
 	if err := RemoveAllBelow(root, "../x"); err == nil {
 		t.Error("a path above the root passed")
+	}
+}
+
+func TestRemoveAllBelowRefusesTheRootItself(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "keep"), []byte("x"), 0o600)
+	for _, rel := range []string{".", "./", "a/..", ""} {
+		if err := RemoveAllBelow(root, rel); err == nil {
+			t.Errorf("%q passed", rel)
+		}
+		if _, err := OpenBelow(root, rel); err == nil {
+			t.Errorf("open %q passed", rel)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "keep")); err != nil {
+		t.Errorf("the root was emptied: %v", err)
+	}
+}
+
+func TestRemoveAllBelowBoundsDepthAndReadsLargeDirectories(t *testing.T) {
+	root := t.TempDir()
+	wide := filepath.Join(root, "wide")
+	os.MkdirAll(wide, 0o700)
+	for i := range 3000 {
+		os.WriteFile(filepath.Join(wide, strconv.Itoa(i)), nil, 0o600)
+	}
+	if err := RemoveAllBelow(root, "wide"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(wide); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("wide stayed: %v", err)
+	}
+
+	p := root
+	for range maxRemoveDepth + 2 {
+		p = filepath.Join(p, "d")
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RemoveAllBelow(root, "d"); err == nil {
+		t.Error("a tree deeper than the limit was removed")
 	}
 }
