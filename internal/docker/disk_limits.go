@@ -60,19 +60,35 @@ func (c *Client) appLogConfig() container.LogConfig {
 // PruneBuildCache trims the engine's build cache to the configured size, or
 // empties it when lowDisk. Every build goes through the engine's BuildKit,
 // whose cache nothing else ever removes: a production host held 10 GB of it.
-// Records an ongoing build uses are kept by the engine, and a trim already
-// running makes this call a no-op.
+// Records an ongoing build uses are kept by the engine. A trim already
+// running makes this call a no-op, except that a lowDisk call is remembered
+// and the running trim empties the cache once more before it returns.
 func (c *Client) PruneBuildCache(lowDisk bool) {
 	if !c.available || c.buildCacheKeep < 0 {
 		return
 	}
-	if !c.cachePruning.CompareAndSwap(false, true) {
-		return
-	}
-	defer c.cachePruning.Store(false)
-
-	keep := c.buildCacheKeep
 	if lowDisk {
+		c.cachePruneEmpty.Store(true)
+	}
+	for {
+		if !c.cachePruning.CompareAndSwap(false, true) {
+			return
+		}
+		c.pruneBuildCache(c.cachePruneEmpty.Swap(false))
+		for c.cachePruneEmpty.Load() {
+			c.pruneBuildCache(c.cachePruneEmpty.Swap(false))
+		}
+		c.cachePruning.Store(false)
+		// A lowDisk call that lost the swap after the last check left it here.
+		if !c.cachePruneEmpty.Load() {
+			return
+		}
+	}
+}
+
+func (c *Client) pruneBuildCache(empty bool) {
+	keep := c.buildCacheKeep
+	if empty {
 		keep = 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildCachePruneTimeout)

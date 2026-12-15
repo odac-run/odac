@@ -67,6 +67,8 @@ type fakeAPI struct {
 	// cachePrunes records each build cache prune; cachePruneErr fails them.
 	cachePrunes   []build.CachePruneOptions
 	cachePruneErr error
+	// cachePruneHook runs once inside the next prune, before it is recorded.
+	cachePruneHook func()
 
 	// images that "exist locally".
 	images map[string]image.InspectResponse
@@ -164,6 +166,13 @@ func (f *fakeAPI) Info(context.Context) (system.Info, error) {
 }
 
 func (f *fakeAPI) BuildCachePrune(_ context.Context, opts build.CachePruneOptions) (*build.CachePruneReport, error) {
+	f.mu.Lock()
+	hook := f.cachePruneHook
+	f.cachePruneHook = nil
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cachePrunes = append(f.cachePrunes, opts)

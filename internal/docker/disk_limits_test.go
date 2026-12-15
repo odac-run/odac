@@ -125,3 +125,23 @@ func TestPruneBuildCacheSkipsWhileRunning(t *testing.T) {
 		t.Errorf("a second trim ran beside the first: %+v", f.cachePrunes)
 	}
 }
+
+// TestPruneBuildCacheEmptiesAfterALowDiskCallDuringATrim: a lowDisk call
+// that found a normal trim running was dropped, leaving the kept cache on a
+// full disk until the next build.
+func TestPruneBuildCacheEmptiesAfterALowDiskCallDuringATrim(t *testing.T) {
+	f := newFakeAPI()
+	c := New(f, Options{BuildCacheKeep: 2 << 30})
+	f.cachePruneHook = func() { c.PruneBuildCache(true) }
+	c.PruneBuildCache(false)
+	want := []build.CachePruneOptions{
+		{All: true, KeepStorage: 2 << 30, ReservedSpace: 2 << 30},
+		{All: true},
+	}
+	if !reflect.DeepEqual(f.cachePrunes, want) {
+		t.Errorf("prunes = %+v, want %+v", f.cachePrunes, want)
+	}
+	if c.cachePruning.Load() || c.cachePruneEmpty.Load() {
+		t.Error("the trim left its flags set")
+	}
+}

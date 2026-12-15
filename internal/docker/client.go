@@ -212,6 +212,8 @@ type Client struct {
 	appLogMaxSize  int64
 	buildCacheKeep int64
 	cachePruning   atomic.Bool
+	// cachePruneEmpty is a lowDisk trim asked for while another ran.
+	cachePruneEmpty atomic.Bool
 
 	// appNames resolves managed app names for CreateTerminalSession
 	// (injected by main; see SetAppNames).
