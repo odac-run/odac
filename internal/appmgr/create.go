@@ -989,12 +989,19 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 		m.apps = append(m.apps, app)
 		m.saveAppsLocked()
 	})
+	// Held before the record is announced, so no operation on the new id
+	// can take the app before its first start.
+	idNum, _ := appID.(float64)
+	if !m.tryLockProcessing(idNum) {
+		logCtrl.Finalize(false)
+		return res(false, __("App %s is already being processed.", name))
+	}
 
 	m.hubTrigger("app.list")
 
 	m.clog.Log("createFromGit: Starting container...")
 	logCtrl.StartPhase("start_new_container")
-	if err := m.startCreatedGitApp(appID); err != nil {
+	if err := m.startCreatedGitApp(idNum); err != nil {
 		return fail(err)
 	}
 	logCtrl.EndPhase("start_new_container", true)
@@ -1332,14 +1339,11 @@ func toAnySlice(list []map[string]any) []any {
 	return out
 }
 
-// startCreatedGitApp starts a new git app under its processing lock, like
-// run does for a recipe: its release is what tells the pulse that a
-// container list taken before it ended is too old to restart the app on.
-func (m *Manager) startCreatedGitApp(id any) error {
-	idNum, _ := id.(float64)
-	if !m.tryLockProcessing(idNum) {
-		return nil
-	}
-	defer m.unlockProcessing(idNum)
+// startCreatedGitApp starts a new git app under the processing lock its
+// create took before announcing it, like run does for a recipe: its release
+// is what tells the pulse that a container list taken before it ended is too
+// old to restart the app on.
+func (m *Manager) startCreatedGitApp(id float64) error {
+	defer m.unlockProcessing(id)
 	return m.runGitApp(id, "")
 }
