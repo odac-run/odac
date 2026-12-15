@@ -50,11 +50,11 @@ type Info struct {
 	// CPU usage is a delta between successive samples (Node's getCpuUsage
 	// kept #lastCpuStats across calls); Stats() runs on the Hub's interval,
 	// so consecutive polls yield the busy fraction of that window. The first
-	// sample has no baseline and reports 0.
-	cpuMu     sync.Mutex
-	lastIdle  int64
-	lastTotal int64
-	hasCPU    bool
+	// sample has no baseline and reports 0. The same sample feeds the
+	// iowait share in system.stats' diskio, which is omitted instead.
+	cpuMu   sync.Mutex
+	lastCPU cpuTimes
+	hasCPU  bool
 
 	// Network bandwidth is a byte-delta divided by the elapsed window (Node's
 	// getNetworkUsage kept #lastNetworkStats/#lastNetworkTime). Same
@@ -64,6 +64,14 @@ type Info struct {
 	lastSent    int64
 	lastNetTime time.Time
 	hasNet      bool
+
+	// Disk I/O is a delta of /proc/diskstats counters over the elapsed
+	// window (diskio.go). Unlike CPU and network, a window that cannot be
+	// computed omits the values rather than reporting 0.
+	diskMu     sync.Mutex
+	lastDisk   map[string]diskCounters
+	lastDiskAt time.Time
+	hasDisk    bool
 
 	// GPU inventory is probed lazily and cached for gpuCacheTTL: it walks
 	// sysfs and may exec nvidia-smi, which is too much work to repeat on

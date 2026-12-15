@@ -480,3 +480,34 @@ func TestBackupStartsAfterTheHandover(t *testing.T) {
 		t.Fatalf("stop order: %v", ev)
 	}
 }
+
+// The app watch reports app state to the Hub, so it runs only while this
+// instance owns the apps: started once the updater gate returned, stopped
+// first on Stop, and restarted by a second Init (the rollback path).
+func TestAppWatchLifecycle(t *testing.T) {
+	tr := &trace{}
+	s, _ := newTestSystem(t, tr)
+	s.svc.AppWatch = &fakeService{"appwatch", tr}
+	s.svc.Backup = &fakeService{"backup", tr}
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	ev := tr.snapshot()
+	if wi, bi := indexOf(ev, "appwatch.start"), indexOf(ev, "backup.start"); wi == -1 || bi != wi+1 {
+		t.Fatalf("app watch must start after the gate, beside backups: %v", ev)
+	}
+
+	s.Stop(true)
+	ev = tr.snapshot()
+	if wi, bi := indexOf(ev, "appwatch.stop"), indexOf(ev, "backup.stop"); wi == -1 || bi != wi+1 {
+		t.Fatalf("app watch must stop first, even in update overlap: %v", ev)
+	}
+
+	if err := s.Init(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(false)
+	if tr.count("appwatch.start") != 2 {
+		t.Fatalf("app watch not restarted on second Init: %v", tr.snapshot())
+	}
+}

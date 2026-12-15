@@ -125,6 +125,12 @@ type fakeDocker struct {
 	checkoutHead  string
 	headErr       error
 	headCalls     []string
+
+	// State watch seams (statewatch_test.go): the subscriber the last
+	// WatchContainers call was given and how many subscriptions ran.
+	watchFn    func(docker.ContainerEvent)
+	watchCalls int
+	watching   int
 }
 
 func newFakeDocker() *fakeDocker {

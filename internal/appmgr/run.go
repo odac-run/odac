@@ -543,6 +543,7 @@ func (m *Manager) runScriptLocal(id any) error {
 		}
 		m.mu.Unlock()
 		m.set(id, map[string]any{"status": "stopped", "pid": nil, "active": false})
+		m.requestStatePush()
 	}()
 
 	return nil

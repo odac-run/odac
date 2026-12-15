@@ -242,6 +242,7 @@ func main() {
 	}
 	if appMgr != nil {
 		svc.App = appMgr
+		svc.AppWatch = appMgr.StateWatch()
 	}
 	if backupMgr != nil {
 		svc.Backup = backupMgr

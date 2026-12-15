@@ -2,6 +2,8 @@ package sysinfo
 
 import (
 	"math"
+	"strconv"
+	"strings"
 
 	"odac/internal/jscanon"
 )
@@ -25,7 +27,11 @@ var (
 // (internal/system/swap) for the dashboard.
 // Fields degrade to zero on platforms whose collectors are stubbed — the
 // production host is Linux; darwin covers development (see the package
-// comment). Keys are alphabetical to match jscanon's literal-order contract.
+// comment). `diskio` is the exception: its members (see diskio.go) are
+// omitted, never zeroed, when they cannot be computed, because the Cloud
+// alerts on them and a fake 0 would close a real incident; the whole member
+// is absent when none can. Keys are alphabetical to match jscanon's
+// literal-order contract.
 func (i *Info) Stats() jscanon.Obj {
 	// used is total-available (not total-free): MemAvailable counts
 	// reclaimable cache as free, so this matches what htop/`free` call used.
@@ -48,12 +54,18 @@ func (i *Info) Stats() jscanon.Obj {
 		swapUsedKB = 0
 	}
 
-	return jscanon.Obj{
-		{K: "cpu", V: i.cpuUsage()},
+	cpu, iowait, iowaitOK := i.cpuWindow()
+	stats := jscanon.Obj{
+		{K: "cpu", V: cpu},
 		{K: "disk", V: jscanon.Obj{
 			{K: "used", V: diskUsed},
 			{K: "total", V: diskTotal},
 		}},
+	}
+	if diskio := i.diskIOField(iowait, iowaitOK); len(diskio) > 0 {
+		stats = append(stats, jscanon.Field{K: "diskio", V: diskio})
+	}
+	return append(stats, jscanon.Obj{
 		{K: "gpu", V: i.gpuStatsField()},
 		{K: "memory", V: jscanon.Obj{
 			{K: "used", V: usedKB * 1024},
@@ -65,7 +77,7 @@ func (i *Info) Stats() jscanon.Obj {
 			{K: "total", V: swapTotalKB * 1024},
 		}},
 		{K: "thermal", V: i.thermalField()},
-	}
+	}...)
 }
 
 // networkUsage ports getNetworkUsage(): download/upload as bytes-per-second
@@ -114,38 +126,81 @@ func (i *Info) networkUsage() jscanon.Obj {
 	)
 }
 
-// cpuUsage ports getCpuUsage(): the busy percentage between this sample and
-// the previous one. The first call (or any unreadable/rolled-back counter)
-// reports 0, exactly like Node's guard.
+// cpuTimes is one /proc/stat sample of the aggregate cpu line.
+type cpuTimes struct {
+	idle, total int64
+	iowait      int64
+	hasIOWait   bool
+}
+
+// parseCPUTicks is the pure /proc/stat parser behind cpuTicks: the
+// aggregate "cpu" line, idle being the 4th value column and iowait the 5th.
+func parseCPUTicks(raw []byte) (cpuTimes, bool) {
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || fields[0] != "cpu" {
+			continue
+		}
+		var t cpuTimes
+		for i := 1; i < len(fields); i++ {
+			v, _ := strconv.ParseInt(fields[i], 10, 64)
+			t.total += v
+			switch i {
+			case 4:
+				t.idle = v
+			case 5:
+				t.iowait, t.hasIOWait = v, true
+			}
+		}
+		return t, true
+	}
+	return cpuTimes{}, false
+}
+
+// cpuUsage is cpuWindow's busy percentage alone.
 func (i *Info) cpuUsage() int {
-	idle, total, ok := cpuTicksFn()
+	usage, _, _ := i.cpuWindow()
+	return usage
+}
+
+// cpuWindow ports getCpuUsage(): the busy percentage between this sample and
+// the previous one. The first call (or any unreadable/rolled-back counter)
+// reports 0, exactly like Node's guard. The same /proc/stat read yields the
+// iowait share of the window for diskio; iowaitOK is false whenever it
+// cannot be computed (first sample, rollback, a kernel without the column,
+// iowait running backwards, which tickless kernels allow), and the caller
+// omits it rather than report 0.
+func (i *Info) cpuWindow() (usage, iowait int, iowaitOK bool) {
+	t, ok := cpuTicksFn()
 	if !ok {
-		return 0
+		return 0, 0, false
 	}
 
 	i.cpuMu.Lock()
 	defer i.cpuMu.Unlock()
 
 	if !i.hasCPU {
-		i.lastIdle, i.lastTotal, i.hasCPU = idle, total, true
-		return 0
+		i.lastCPU, i.hasCPU = t, true
+		return 0, 0, false
 	}
 
-	idleDiff := idle - i.lastIdle
-	totalDiff := total - i.lastTotal
-	i.lastIdle, i.lastTotal = idle, total
+	prev := i.lastCPU
+	i.lastCPU = t
+	idleDiff := t.idle - prev.idle
+	totalDiff := t.total - prev.total
 
 	if idleDiff < 0 || totalDiff <= 0 {
-		return 0
+		return 0, 0, false
 	}
 
 	// Node: 100 - ~~((100 * idleDiff) / totalDiff), clamped to [0,100].
-	usage := 100 - int(100*idleDiff/totalDiff)
-	if usage < 0 {
-		return 0
+	usage = clampPercent(100 - int(100*idleDiff/totalDiff))
+
+	if t.hasIOWait && prev.hasIOWait {
+		if d := t.iowait - prev.iowait; d >= 0 {
+			iowait = clampPercent(int(math.Round(100 * float64(d) / float64(totalDiff))))
+			iowaitOK = true
+		}
 	}
-	if usage > 100 {
-		return 100
-	}
-	return usage
+	return usage, iowait, iowaitOK
 }

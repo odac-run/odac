@@ -33,6 +33,7 @@ import (
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/build"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
@@ -111,6 +112,7 @@ type API interface {
 	VolumeCreate(ctx context.Context, options volume.CreateOptions) (volume.Volume, error)
 	VolumeRemove(ctx context.Context, volumeID string, force bool) error
 	VolumeList(ctx context.Context, options volume.ListOptions) (volume.ListResponse, error)
+	Events(ctx context.Context, options events.ListOptions) (<-chan events.Message, <-chan error)
 }
 
 // Mount is one volume mapping. Container may carry a ":ro" suffix.
@@ -1187,6 +1189,18 @@ type Status struct {
 	// ImageID is the image the container was created from (sha256:<hex>),
 	// read off the same inspect so List needs no second call to name it.
 	ImageID string `json:"imageId,omitempty"`
+	// Exists is true when the inspect answered, so Restarts is the engine's
+	// count and not the zero value of a failed or 404 inspect. app.list
+	// reports restarts only then: a placeholder 0 would read as "healthy".
+	Exists bool `json:"-"`
+	// ExitCode and OOMKilled describe the container's last exit, read off
+	// the same inspect. Both are nil while the container runs normally or
+	// when it never exited: the engine resets them to 0/false on every
+	// start, so a running container's values say nothing about its past.
+	// A container waiting out a restart-policy backoff (Restarting) still
+	// carries the exit that put it there.
+	ExitCode  *int  `json:"exitCode,omitempty"`
+	OOMKilled *bool `json:"oomKilled,omitempty"`
 }
 
 // GPUAttachment is the accelerator a container actually holds, read back from
@@ -1294,15 +1308,33 @@ func (c *Client) GetStatus(name string) Status {
 		networks = []string{string(data.HostConfig.NetworkMode)}
 	}
 
-	st := Status{Restarts: data.RestartCount, Networks: networks, GPU: gpuAttachment(data.HostConfig)}
+	st := Status{Exists: true, Restarts: data.RestartCount, Networks: networks, GPU: gpuAttachment(data.HostConfig)}
 	if imageIDRe.MatchString(data.Image) {
 		st.ImageID = data.Image
 	}
 	if data.State != nil {
 		st.Running = data.State.Running
 		st.StartTime = data.State.StartedAt
+		st.ExitCode, st.OOMKilled = lastExit(data.State)
 	}
 	return st
+}
+
+// lastExit reads the container's last exit off its state, nil for both
+// when there is none to report: a container that never finished (zero
+// FinishedAt), or one running normally, whose code and OOM flag the engine
+// reset to 0/false when it started. Restarting counts as exited, since the
+// engine marks a container in a restart-policy backoff as Running too.
+func lastExit(state *container.State) (*int, *bool) {
+	if state.Running && !state.Restarting {
+		return nil, nil
+	}
+	finished, err := time.Parse(time.RFC3339Nano, state.FinishedAt)
+	if err != nil || finished.Year() <= 1 {
+		return nil, nil
+	}
+	code, oom := state.ExitCode, state.OOMKilled
+	return &code, &oom
 }
 
 // SetNetworksResult is Container.setNetworks's shape.
@@ -1389,7 +1421,11 @@ func (c *Client) SetNetworks(name string, networks []string) SetNetworksResult {
 // Stats is Container.getStats's shape (JSON keys match Node).
 type Stats struct {
 	CPUPercent float64 `json:"cpu_percent"`
-	Memory     struct {
+	// Disk is absent when the engine reported no block I/O entries (no
+	// blkio controller, Windows, nothing read yet): zeros would claim a
+	// measurement that was never made.
+	Disk   *DiskIO `json:"disk,omitempty"`
+	Memory struct {
 		Usage   uint64  `json:"usage"`
 		Limit   uint64  `json:"limit"`
 		Percent float64 `json:"percent"`
@@ -1400,6 +1436,15 @@ type Stats struct {
 	} `json:"network"`
 	Pids      uint64 `json:"pids"`
 	Timestamp int64  `json:"timestamp"`
+}
+
+// DiskIO is a container's cumulative block I/O, in bytes since the
+// container started. Counters, not rates: the Cloud keeps the previous
+// sample and derives the rate itself, so a missed or late app.stats never
+// distorts one.
+type DiskIO struct {
+	Read  uint64 `json:"read"`
+	Write uint64 `json:"write"`
 }
 
 // GetStats returns one-shot CPU/memory/network stats (nil on errors),
@@ -1453,7 +1498,32 @@ func computeStats(raw *container.StatsResponse, nowMs int64) *Stats {
 		s.Network.TxBytes += n.TxBytes
 	}
 	s.Pids = raw.PidsStats.Current
+	s.Disk = blkioBytes(raw.BlkioStats.IoServiceBytesRecursive)
 	return s
+}
+
+// blkioBytes sums the read and write bytes of every device. cgroup v1
+// reports the ops as "Read"/"Write" and cgroup v2 (the engine translates
+// io.stat into the same field) as "read"/"write"; the other ops ("Sync",
+// "Async", "Total", "Discard") would count the same bytes twice. nil when
+// the engine sent no read or write entry.
+func blkioBytes(entries []container.BlkioStatEntry) *DiskIO {
+	var out DiskIO
+	seen := false
+	for _, e := range entries {
+		switch {
+		case strings.EqualFold(e.Op, "read"):
+			out.Read += e.Value
+			seen = true
+		case strings.EqualFold(e.Op, "write"):
+			out.Write += e.Value
+			seen = true
+		}
+	}
+	if !seen {
+		return nil
+	}
+	return &out
 }
 
 func round2(v float64) float64 {
