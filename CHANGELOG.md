@@ -1,5 +1,24 @@
 ### ✨ What's New
 
+- add disk I/O and app health metrics
+
+### 🛠️ Fixes & Improvements
+
+- **appmgr:** hold a new git app before announcing it
+- **backup:** refuse the root itself and bound the descent in RemoveAllBelow
+- **deps:** build with Go 1.26.12 and golang.org/x/net v0.64.0
+- **docker:** bound the build cache and app container logs
+- **docker:** keep a low-disk build cache prune asked for during a trim
+- **proxy:** measure analytics health TTFB
+
+
+
+---
+
+Powered by [⚡ ODAC](https://odac.run)
+
+### ✨ What's New
+
 - **sysinfo:** report host temperatures and whether the host is a VM
 
 ### 📚 Documentation
