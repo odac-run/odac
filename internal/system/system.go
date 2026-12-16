@@ -8,10 +8,10 @@
 //	Init: server.pid/started set → Updater.Init() → when ready:
 //	      Proxy.Start, DNS.Start, Hub.Start; +1s: Mail.Start, Api.Start.
 //	      Once Updater.Init has returned (the handover is complete):
-//	      Backup.Start.
+//	      AppWatch.Start, Backup.Start.
 //	      +1s after Init (regardless of readiness): 1s tick of
 //	      App.Check, SSL.Check, Proxy.Check, DNS.Check, Mail.Check, Hub.Check.
-//	Stop(exceptWeb): tick stops; Backup, Mail, Api, Hub stop always; DNS
+//	Stop(exceptWeb): tick stops; AppWatch, Backup, Mail, Api, Hub stop always; DNS
 //	      and Proxy only when exceptWeb is false (true = update-overlap mode,
 //	      they keep serving via SO_REUSEPORT until the new instance takes
 //	      over).
@@ -65,6 +65,11 @@ type Services struct {
 	Api   StartStopper     // 3.3
 	Hub   StartStopChecker // 3.6
 	Swap  RestoreChecker   // elastic host-swap manager (Linux-only at runtime)
+	// AppWatch pushes app state changes nobody commanded (crashes, restart
+	// policy and watchdog restarts) to the Hub. Like Backup it starts after
+	// the updater gate: until the handover completes the outgoing server
+	// still owns the apps and reports them.
+	AppWatch StartStopper
 	// Backup starts only after the updater gate returns, never at ready:
 	// it adopts the helpers the outgoing server released, and until the
 	// handover is complete that server may still be reading them.
@@ -146,6 +151,7 @@ func (s *System) Init() error {
 	if err := s.updater.Init(); err != nil {
 		return err
 	}
+	start(s.svc.AppWatch)
 	start(s.svc.Backup)
 
 	s.afterFunc(s.tickDelay, s.startTick)
@@ -176,7 +182,10 @@ func (s *System) Stop(exceptWeb bool) {
 		<-tickDone
 	}
 
-	// First, so the runs in flight are handed over while the incoming
+	// The app watch first: with the tick gone nothing else reports apps,
+	// and the incoming server takes over reporting them.
+	stop(s.svc.AppWatch)
+	// Then backups, so the runs in flight are handed over while the incoming
 	// server is still waiting for the ACK.
 	stop(s.svc.Backup)
 	stop(s.svc.Mail)

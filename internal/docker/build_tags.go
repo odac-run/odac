@@ -102,27 +102,34 @@ func (c *Client) DataRootSpace() (free, total uint64, ok bool) {
 	return 0, 0, false
 }
 
-// dataRoot reads DockerRootDir once; a failed or odd answer is retried on
-// the next call rather than cached.
+// dataRoot is the engine's DockerRootDir, "" when unknown.
 func (c *Client) dataRoot() string {
+	root, _ := c.engineInfo()
+	return root
+}
+
+// engineInfo reads DockerRootDir and the default logging driver once, from
+// one docker info; a failed or odd answer is retried on the next call rather
+// than cached. Both change only with an engine restart, which restarts ODAC.
+func (c *Client) engineInfo() (root, logDriver string) {
 	if !c.available {
-		return ""
+		return "", ""
 	}
 	c.mu.Lock()
-	root := c.dockerRoot
+	root, logDriver = c.dockerRoot, c.logDriver
 	c.mu.Unlock()
 	if root != "" {
-		return root
+		return root, logDriver
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
 	info, err := c.api.Info(ctx)
 	if err != nil || !filepath.IsAbs(info.DockerRootDir) {
-		return ""
+		return "", ""
 	}
-	root = filepath.Clean(info.DockerRootDir)
+	root, logDriver = filepath.Clean(info.DockerRootDir), info.LoggingDriver
 	c.mu.Lock()
-	c.dockerRoot = root
+	c.dockerRoot, c.logDriver = root, logDriver
 	c.mu.Unlock()
-	return root
+	return root, logDriver
 }

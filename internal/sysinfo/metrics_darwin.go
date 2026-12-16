@@ -56,9 +56,14 @@ func uptimeSeconds() float64 {
 }
 
 // cpuTicks: aggregate CPU times need mach host_statistics (HOST_CPU_LOAD_INFO),
-// which is unreachable without cgo. Development platform — report unavailable
-// so cpuUsage() degrades to 0 (see the package comment).
-func cpuTicks() (idle, total int64, ok bool) { return 0, 0, false }
+// which is unreachable without cgo. Development platform: report unavailable
+// so cpuUsage() degrades to 0 and diskio omits iowait (see the package
+// comment).
+func cpuTicks() (cpuTimes, bool) { return cpuTimes{}, false }
+
+// diskStats: development platform, no per-disk counters, so system.stats
+// omits diskio.
+func diskStats() (map[string]diskCounters, bool) { return nil, false }
 
 // diskBytes reports the root filesystem's total and available bytes via
 // statfs; Bsize is uint32 on darwin, widened to match the linux collector.

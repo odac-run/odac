@@ -694,6 +694,7 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 	// Step 2: rebuild the image (app still running on the old one).
 	m.set(idNum, map[string]any{"status": "building"})
 	built, err := m.deps.Docker.Build(appDir, imageName, name, override, logCtrl)
+	m.trimBuildCache()
 	recordBuildRuntime(logCtrl, built)
 	if err != nil {
 		return fail(err)
@@ -1841,6 +1842,7 @@ func (m *Manager) List(detailed bool) *api.Result {
 			}
 		}
 		m.applyIdentity(cp, statusInfo)
+		applyContainerState(cp, statusInfo)
 		applyBuilds(cp, builds, buildsKnown, r.name, statusInfo.ImageID)
 		delete(cp, imageChangeKey)
 		delete(cp, runtimeOverrideKey)
@@ -1906,6 +1908,30 @@ func (m *Manager) List(detailed bool) *api.Result {
 	m.deps.Docker.RetainImageInfo(imagesInUse)
 
 	return res(true, cleanApps)
+}
+
+// applyContainerState adds what the engine knows about an app's container
+// health to its row: `restarts` (Docker's RestartCount, which counts the
+// restart policy's own restarts and resets when the container is recreated),
+// and `exitCode`/`oomKilled` for the last exit while the container is down
+// or waiting out a restart backoff. They come off the inspect List already
+// makes, never a call of their own. Each member is present only when known:
+// no container (a local script, Docker down) means no `restarts` rather than
+// a 0 that reads as healthy, and the Cloud diffs rows by serialization, so a
+// member that is absent today must not flicker in as a placeholder. Stale
+// values a hand-edited record might carry are always dropped.
+func applyContainerState(cp map[string]any, status docker.Status) {
+	delete(cp, "restarts")
+	delete(cp, "exitCode")
+	delete(cp, "oomKilled")
+	if !status.Exists {
+		return
+	}
+	cp["restarts"] = status.Restarts
+	if status.ExitCode != nil && status.OOMKilled != nil {
+		cp["exitCode"] = *status.ExitCode
+		cp["oomKilled"] = *status.OOMKilled
+	}
 }
 
 // sortAnyStrings sorts a []any of strings in place. Node's Object.keys keeps

@@ -116,28 +116,20 @@ func uptimeSeconds() float64 {
 
 // cpuTicks reads the aggregate "cpu" line of /proc/stat. idle mirrors
 // libuv/os.cpus() which counts only the idle column (not iowait); total is
-// the sum of every column. ok is false when the file is unreadable.
-func cpuTicks() (idle, total int64, ok bool) {
+// the sum of every column; iowait is the fifth value column, absent on
+// kernels too old to have it. ok is false when the file is unreadable.
+func cpuTicks() (cpuTimes, bool) {
 	raw, err := os.ReadFile("/proc/stat")
 	if err != nil {
-		return 0, 0, false
+		return cpuTimes{}, false
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 5 || fields[0] != "cpu" {
-			continue
-		}
-		for i := 1; i < len(fields); i++ {
-			v, _ := strconv.ParseInt(fields[i], 10, 64)
-			total += v
-			if i == 4 { // idle column
-				idle = v
-			}
-		}
-		return idle, total, true
-	}
-	return 0, 0, false
+	return parseCPUTicks(raw)
 }
+
+// diskStats is the host's physical disks' counters. ODAC's container sees
+// the host's own: /proc/diskstats is not namespaced and neither is sysfs's
+// block class.
+func diskStats() (map[string]diskCounters, bool) { return readDiskStats(procRoot, sysfsRoot) }
 
 // diskBytes reports the root filesystem's total and available bytes, matching
 // Node's `df -k /` (available blocks, so total-free is the used figure a

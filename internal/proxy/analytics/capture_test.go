@@ -62,10 +62,10 @@ func TestCaptureRecordsRequestAndResponse(t *testing.T) {
 		UserAgent: "UA/1", Referer: "https://ref.test/", AcceptLanguage: "tr-TR", SecFetchDest: "document",
 		Accept: "text/html", ContentType: "text/html; charset=utf-8", Signals: SignalPrefetch,
 	}
-	if rec.Start.IsZero() || rec.Duration < 0 {
-		t.Fatalf("timing %v %v", rec.Start, rec.Duration)
+	if rec.Start.IsZero() || rec.TTFB < 0 || rec.Duration < rec.TTFB {
+		t.Fatalf("timing %v %v %v", rec.Start, rec.TTFB, rec.Duration)
 	}
-	rec.Start, rec.Duration = time.Time{}, 0
+	rec.Start, rec.Duration, rec.TTFB = time.Time{}, 0, 0
 	if rec != want {
 		t.Fatalf("record\n got %+v\nwant %+v", rec, want)
 	}
@@ -112,6 +112,82 @@ func TestCaptureRecordsAbortedHandler(t *testing.T) {
 	serve(c.Wrap(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })))
 	if rec := nextRecord(t, c); rec.Status != 0 {
 		t.Fatalf("aborted before any response: status %d, want 0", rec.Status)
+	}
+}
+
+// TTFB ends when the client has its answer, so a connection that stays open (WebSocket,
+// SSE, a long download) is not ranked as a slow response; an interim 1xx is not the
+// answer, and a handler that never answered waited the whole time.
+func TestCaptureTTFBEndsAtTheAnswer(t *testing.T) {
+	const hold = 100 * time.Millisecond
+	upgrader := websocket.Upgrader{}
+	cases := map[string]struct {
+		handler http.HandlerFunc
+		client  func(t *testing.T, url string)
+		long    bool // TTFB covers the hold
+	}{
+		"stream": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				time.Sleep(hold)
+				io.WriteString(w, "data: x\n\n")
+			},
+		},
+		"websocket": {
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				time.Sleep(hold)
+			},
+			client: func(t *testing.T, url string) {
+				conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(url, "http"), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				conn.ReadMessage()
+			},
+		},
+		"interim first": {
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusEarlyHints)
+				time.Sleep(hold)
+				w.WriteHeader(http.StatusOK)
+			},
+			long: true,
+		},
+		"no answer": {
+			handler: func(http.ResponseWriter, *http.Request) {
+				time.Sleep(hold)
+				panic(http.ErrAbortHandler)
+			},
+			long: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := NewCapture(1)
+			srv := httptest.NewServer(c.Wrap(tc.handler))
+			defer srv.Close()
+			if tc.client != nil {
+				tc.client(t, srv.URL)
+			} else if resp, err := srv.Client().Get(srv.URL); err == nil {
+				io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+			}
+			rec := nextRecord(t, c)
+			if rec.Duration < hold || rec.TTFB > rec.Duration {
+				t.Fatalf("TTFB %v, duration %v", rec.TTFB, rec.Duration)
+			}
+			if tc.long != (rec.TTFB >= hold) {
+				t.Fatalf("TTFB %v against a %v hold, want long=%v", rec.TTFB, hold, tc.long)
+			}
+		})
 	}
 }
 

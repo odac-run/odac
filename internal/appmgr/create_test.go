@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1702,4 +1703,77 @@ func TestCreateRechecksTheNameUnderItsLock(t *testing.T) {
 		t.Fatalf("free name: %+v", refusal)
 	}
 	fx.m.unlockCreating("api")
+}
+
+// Every build attempt trims the engine's build cache, a failed one too, and
+// a low disk empties it.
+func TestBuildAttemptsTrimTheBuildCache(t *testing.T) {
+	fx := newFixture(t, []any{map[string]any{
+		"id": float64(1), "name": "app", "type": "git", "url": "https://github.com/a/b.git",
+	}})
+	if r := fx.m.Redeploy(RedeployPayload{Container: "app"}); !r.Status {
+		t.Fatalf("redeploy failed: %v", r.Message)
+	}
+	fx.waitIdle(t)
+
+	fx.dock.mu.Lock()
+	fx.dock.buildErr = errTest
+	fx.dock.diskFree, fx.dock.diskTotal, fx.dock.diskKnown = 9, 100, true
+	fx.dock.mu.Unlock()
+	if r := fx.m.Redeploy(RedeployPayload{Container: "app"}); r.Status {
+		t.Fatal("expected the build to fail")
+	}
+	fx.waitIdle(t)
+
+	fx.dock.mu.Lock()
+	defer fx.dock.mu.Unlock()
+	if want := []bool{false, true}; !slices.Equal(fx.dock.cachePrunes, want) {
+		t.Errorf("cache prunes = %v, want %v", fx.dock.cachePrunes, want)
+	}
+}
+
+// probeHub records, at the first app.list that lists the app, whether the new app's processing
+// lock was already held.
+type probeHub struct {
+	fakeHub
+	m      *Manager
+	name   string
+	locked *bool
+}
+
+func (h *probeHub) Trigger(event string) {
+	if event == "app.list" && h.locked == nil {
+		var id float64
+		found := false
+		h.m.cfg.View(func() {
+			if app := h.m.getLocked(h.name); app != nil {
+				id, found = app["id"].(float64)
+			}
+		})
+		if found {
+			held := h.m.isProcessing(id)
+			h.locked = &held
+		}
+	}
+	h.fakeHub.Trigger(event)
+}
+
+// TestCreateFromGitHoldsTheAppBeforeAnnouncingIt: the record was announced
+// before its processing lock was taken, so an operation in that gap made the
+// create report a container it never started as running.
+func TestCreateFromGitHoldsTheAppBeforeAnnouncingIt(t *testing.T) {
+	fx := newFixture(t, []any{})
+	hub := &probeHub{m: fx.m, name: "held-app"}
+	fx.m.SetHub(hub)
+
+	r := fx.m.Create(api.Operator, map[string]any{
+		"type": "git", "url": "https://github.com/user/repo.git", "name": "held-app",
+	})
+	if !r.Status {
+		t.Fatalf("create failed: %v", r.Message)
+	}
+	fx.waitIdle(t)
+	if hub.locked == nil || !*hub.locked {
+		t.Fatal("the new app was announced before its processing lock was taken")
+	}
 }

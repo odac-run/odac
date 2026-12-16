@@ -54,6 +54,7 @@ type Docker interface {
 	Remove(name string)
 	RemoveImage(imageName string)
 	PruneDanglingImages()
+	PruneBuildCache(lowDisk bool)
 	Rename(oldName, newName string) error
 	StreamLogs(name string, since time.Time, stdout, stderr io.Writer) (stop func(), err error)
 	IsRunning(name string) bool
@@ -86,6 +87,7 @@ type Docker interface {
 	UnregisterBuildLogger(appName string)
 	ResolveHostPath(localPath string) string
 	ProxySocketDirs() (map[string]bool, error)
+	WatchContainers(ctx context.Context, fn func(docker.ContainerEvent))
 }
 
 // TokenIssuer is the Api surface App needs: app tokens for ODAC_API_KEY, the
@@ -172,6 +174,12 @@ type Manager struct {
 	// it is not reachable yet when Init runs.
 	socketSweep sync.Once
 
+	// push coalesces autonomous state changes into app.list pushes, and
+	// watch is the service that feeds it Docker's container events
+	// (statewatch.go).
+	push  *statePush
+	watch *StateWatch
+
 	// mu guards the bookkeeping maps below (Node relied on the event loop).
 	mu         sync.Mutex
 	processing map[float64]bool          // app ids mid-operation
@@ -243,7 +251,7 @@ func (r *runtimeStream) end() {
 
 // New builds the Manager. logsRoot is <baseDir>/logs (applog's root).
 func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
-	return &Manager{
+	m := &Manager{
 		cfg:      cfg,
 		logsRoot: logsRoot,
 		log:      logx.New("App"),
@@ -277,6 +285,9 @@ func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
 		imageHealthTimeout: 120 * time.Second,
 		imageGateInterval:  time.Second,
 	}
+	m.push = &statePush{window: statePushWindow, after: realAfter, fire: func() { m.hubTrigger("app.list") }}
+	m.watch = &StateWatch{m: m}
+	return m
 }
 
 // Init ports App.init: default+create the apps directory, load the app list,
@@ -375,6 +386,7 @@ func (m *Manager) Check() {
 				m.spawn(func() {
 					defer m.unlockProcessing(id)
 					m.recoverImageChange(id)
+					m.requestStatePush()
 				})
 			}
 		}
@@ -462,9 +474,13 @@ func (m *Manager) Check() {
 		}
 		if shouldRun && m.claimProcessing(p.id, listed) {
 			id := p.id
+			// Both edges: a slow pull shows the app as starting within the
+			// window, and the outcome (running or errored) follows.
 			m.spawn(func() {
 				defer m.unlockProcessing(id)
+				m.requestStatePush()
 				_ = m.runHeld(id, nil)
+				m.requestStatePush()
 			})
 		}
 	}

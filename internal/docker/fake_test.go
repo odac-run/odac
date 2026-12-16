@@ -11,7 +11,9 @@ import (
 	"sync"
 
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/build"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
@@ -59,6 +61,14 @@ type fakeAPI struct {
 	// info answers docker-info calls; infoErr wins when set.
 	info    system.Info
 	infoErr error
+	// infoCalls counts docker-info calls.
+	infoCalls int
+
+	// cachePrunes records each build cache prune; cachePruneErr fails them.
+	cachePrunes   []build.CachePruneOptions
+	cachePruneErr error
+	// cachePruneHook runs once inside the next prune, before it is recorded.
+	cachePruneHook func()
 
 	// images that "exist locally".
 	images map[string]image.InspectResponse
@@ -114,6 +124,22 @@ type fakeAPI struct {
 	imageListFilters []string
 
 	imageInspects int
+
+	// eventStreams answer Events calls in order; past the end a call gets a
+	// stream that stays open until its context ends. eventFilters records
+	// each call's filters.
+	eventStreams []fakeEventStream
+	eventFilters []filters.Args
+}
+
+// fakeEventStream is one scripted Events subscription.
+type fakeEventStream struct {
+	msgs chan events.Message
+	errs chan error
+}
+
+func newFakeEventStream() fakeEventStream {
+	return fakeEventStream{msgs: make(chan events.Message), errs: make(chan error, 1)}
 }
 
 func newFakeAPI() *fakeAPI {
@@ -135,7 +161,25 @@ func (f *fakeAPI) Ping(context.Context) (types.Ping, error) {
 func (f *fakeAPI) Info(context.Context) (system.Info, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.infoCalls++
 	return f.info, f.infoErr
+}
+
+func (f *fakeAPI) BuildCachePrune(_ context.Context, opts build.CachePruneOptions) (*build.CachePruneReport, error) {
+	f.mu.Lock()
+	hook := f.cachePruneHook
+	f.cachePruneHook = nil
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cachePrunes = append(f.cachePrunes, opts)
+	if f.cachePruneErr != nil {
+		return nil, f.cachePruneErr
+	}
+	return &build.CachePruneReport{SpaceReclaimed: 1}, nil
 }
 
 func (f *fakeAPI) ContainerCreate(_ context.Context, cfg *container.Config, hc *container.HostConfig, _ *network.NetworkingConfig, _ *ocispec.Platform, name string) (container.CreateResponse, error) {
@@ -492,4 +536,27 @@ func (f *fakeAPI) VolumeList(context.Context, volume.ListOptions) (volume.ListRe
 		out.Volumes = append(out.Volumes, &volume.Volume{Name: v.Name, Labels: v.Labels})
 	}
 	return out, nil
+}
+
+func (f *fakeAPI) Events(ctx context.Context, opts events.ListOptions) (<-chan events.Message, <-chan error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.eventFilters = append(f.eventFilters, opts.Filters)
+	if len(f.eventStreams) > 0 {
+		s := f.eventStreams[0]
+		f.eventStreams = f.eventStreams[1:]
+		return s.msgs, s.errs
+	}
+	s := newFakeEventStream()
+	go func() {
+		<-ctx.Done()
+		s.errs <- ctx.Err()
+	}()
+	return s.msgs, s.errs
+}
+
+func (f *fakeAPI) eventCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.eventFilters)
 }

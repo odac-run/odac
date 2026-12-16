@@ -1486,3 +1486,90 @@ func TestCheckoutHead(t *testing.T) {
 		t.Errorf("sandbox not removed: %v", f.removed)
 	}
 }
+
+// app.list reports a container's last exit only while it is down or waiting
+// out a restart backoff: the engine resets ExitCode and OOMKilled on every
+// start, so a running container's 0/false say nothing about its last exit.
+func TestGetStatusLastExit(t *testing.T) {
+	const finished = "2026-07-11T00:00:05.123456789Z"
+	cases := []struct {
+		name     string
+		state    container.State
+		wantCode *int
+		wantOOM  *bool
+	}{
+		{"running", container.State{Running: true, FinishedAt: finished}, nil, nil},
+		{"never started", container.State{Status: "created", FinishedAt: "0001-01-01T00:00:00Z"}, nil, nil},
+		{"unparsable finish", container.State{FinishedAt: ""}, nil, nil},
+		{"crashed", container.State{ExitCode: 137, OOMKilled: true, FinishedAt: finished}, ptr(137), ptr(true)},
+		{"clean exit", container.State{ExitCode: 0, FinishedAt: finished}, ptr(0), ptr(false)},
+		{"restart backoff", container.State{Running: true, Restarting: true, ExitCode: 1, FinishedAt: finished}, ptr(1), ptr(false)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAPI()
+			state := tc.state
+			f.inspects["web"] = container.InspectResponse{
+				ContainerJSONBase: &container.ContainerJSONBase{State: &state, RestartCount: 4},
+			}
+			st := newTestClient(t, f).GetStatus("web")
+			if !st.Exists || st.Restarts != 4 {
+				t.Fatalf("exists/restarts = %v/%d", st.Exists, st.Restarts)
+			}
+			if !reflect.DeepEqual(st.ExitCode, tc.wantCode) || !reflect.DeepEqual(st.OOMKilled, tc.wantOOM) {
+				t.Errorf("exit = %v/%v, want %v/%v", deref(st.ExitCode), deref(st.OOMKilled), deref(tc.wantCode), deref(tc.wantOOM))
+			}
+		})
+	}
+
+	if st := newTestClient(t, newFakeAPI()).GetStatus("missing"); st.Exists || st.ExitCode != nil || st.OOMKilled != nil {
+		t.Errorf("missing container status = %+v", st)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func deref[T any](p *T) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// Container disk I/O is the sum of the read and write ops across devices,
+// in either cgroup version's spelling, and absent when the engine sent none.
+func TestComputeStatsDisk(t *testing.T) {
+	raw := &container.StatsResponse{}
+	if s := computeStats(raw, 1); s.Disk != nil {
+		t.Errorf("no blkio entries: disk = %+v, want absent", s.Disk)
+	}
+	raw.BlkioStats.IoServiceBytesRecursive = []container.BlkioStatEntry{{Op: "Total", Value: 99}}
+	if s := computeStats(raw, 1); s.Disk != nil {
+		t.Errorf("no read/write op: disk = %+v, want absent", s.Disk)
+	}
+
+	raw.BlkioStats.IoServiceBytesRecursive = []container.BlkioStatEntry{
+		{Major: 8, Minor: 0, Op: "Read", Value: 100},
+		{Major: 8, Minor: 0, Op: "Write", Value: 40},
+		{Major: 8, Minor: 0, Op: "Sync", Value: 140},
+		{Major: 8, Minor: 0, Op: "Total", Value: 140},
+		{Major: 259, Minor: 0, Op: "read", Value: 5},
+		{Major: 259, Minor: 0, Op: "write", Value: 7},
+	}
+	s := computeStats(raw, 1)
+	if s.Disk == nil || s.Disk.Read != 105 || s.Disk.Write != 47 {
+		t.Fatalf("disk = %+v, want read 105 write 47", s.Disk)
+	}
+	out, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"cpu_percent":0,"disk":{"read":105,"write":47},"memory"`; !strings.Contains(string(out), want) {
+		t.Errorf("json = %s, want it to contain %s", out, want)
+	}
+
+	raw.BlkioStats.IoServiceBytesRecursive = []container.BlkioStatEntry{{Op: "read", Value: 0}, {Op: "write", Value: 0}}
+	if s := computeStats(raw, 1); s.Disk == nil || s.Disk.Read != 0 || s.Disk.Write != 0 {
+		t.Errorf("real zero counters must be reported: %+v", s.Disk)
+	}
+}

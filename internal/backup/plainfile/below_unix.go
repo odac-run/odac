@@ -5,6 +5,7 @@ package plainfile
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,14 +18,15 @@ import (
 // directory swapped for one between a check and the open cannot redirect the
 // read. root itself is trusted.
 func OpenBelow(root, rel string) (*os.File, error) {
-	if !filepath.IsLocal(rel) {
-		return nil, fmt.Errorf("plainfile: %s is not below %s", rel, root)
+	clean, err := below(root, rel)
+	if err != nil {
+		return nil, err
 	}
 	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: root, Err: err}
 	}
-	parts := strings.Split(filepath.Clean(rel), string(filepath.Separator))
+	parts := strings.Split(clean, string(filepath.Separator))
 	for i, name := range parts {
 		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 		if i < len(parts)-1 {
@@ -62,14 +64,15 @@ func OpenBelow(root, rel string) (*os.File, error) {
 // path, it could swap a directory on the way for a symlink to the host
 // between a check and the removal. A missing rel is no error.
 func RemoveAllBelow(root, rel string) error {
-	if !filepath.IsLocal(rel) {
-		return fmt.Errorf("plainfile: %s is not below %s", rel, root)
+	clean, err := below(root, rel)
+	if err != nil {
+		return err
 	}
 	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return &os.PathError{Op: "open", Path: root, Err: err}
 	}
-	parts := strings.Split(filepath.Clean(rel), string(filepath.Separator))
+	parts := strings.Split(clean, string(filepath.Separator))
 	for i, name := range parts[:len(parts)-1] {
 		next, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		unix.Close(fd)
@@ -86,18 +89,22 @@ func RemoveAllBelow(root, rel string) error {
 		fd = next
 	}
 	defer unix.Close(fd)
-	return removeAt(fd, parts[len(parts)-1], filepath.Join(root, rel))
+	return removeAt(fd, parts[len(parts)-1], filepath.Join(root, clean), 0)
 }
 
 // removeAt removes name inside the directory dirfd, descending only through
-// directories opened with O_NOFOLLOW.
-func removeAt(dirfd int, name, path string) error {
+// directories opened with O_NOFOLLOW, at most maxRemoveDepth levels, and
+// reading each directory in batches so a huge one cannot balloon memory.
+func removeAt(dirfd int, name, path string, depth int) error {
 	err := unix.Unlinkat(dirfd, name, 0)
 	if err == nil || errors.Is(err, unix.ENOENT) {
 		return nil
 	}
 	if !errors.Is(err, unix.EISDIR) && !errors.Is(err, unix.EPERM) {
 		return &os.PathError{Op: "unlinkat", Path: path, Err: err}
+	}
+	if depth >= maxRemoveDepth {
+		return fmt.Errorf("plainfile: %s is more than %d directories deep", path, maxRemoveDepth)
 	}
 	// A writer may add entries while the directory is emptied.
 	for range 3 {
@@ -109,12 +116,7 @@ func removeAt(dirfd int, name, path string) error {
 			return &os.PathError{Op: "open", Path: path, Err: err}
 		}
 		d := os.NewFile(uintptr(fd), path)
-		names, err := d.Readdirnames(-1)
-		for _, n := range names {
-			if err == nil {
-				err = removeAt(fd, n, filepath.Join(path, n))
-			}
-		}
+		err = emptyDir(d, fd, path, depth)
 		d.Close()
 		if err != nil {
 			return err
@@ -128,4 +130,22 @@ func removeAt(dirfd int, name, path string) error {
 		}
 	}
 	return &os.PathError{Op: "unlinkat", Path: path, Err: unix.ENOTEMPTY}
+}
+
+// emptyDir removes every entry of the open directory d (descriptor fd).
+func emptyDir(d *os.File, fd int, path string, depth int) error {
+	for {
+		names, err := d.Readdirnames(1024)
+		for _, n := range names {
+			if rerr := removeAt(fd, n, filepath.Join(path, n), depth+1); rerr != nil {
+				return rerr
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }

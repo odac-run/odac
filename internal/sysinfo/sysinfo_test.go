@@ -229,13 +229,13 @@ func TestCpuUsageDelta(t *testing.T) {
 	// Stub the platform collector with a scripted sequence.
 	var ticks []struct{ idle, total int64 }
 	orig := cpuTicksFn
-	cpuTicksFn = func() (int64, int64, bool) {
+	cpuTicksFn = func() (cpuTimes, bool) {
 		if len(ticks) == 0 {
-			return 0, 0, false
+			return cpuTimes{}, false
 		}
 		s := ticks[0]
 		ticks = ticks[1:]
-		return s.idle, s.total, true
+		return cpuTimes{idle: s.idle, total: s.total}, true
 	}
 	defer func() { cpuTicksFn = orig }()
 
