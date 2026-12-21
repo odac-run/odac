@@ -108,17 +108,7 @@ func removeAt(dirfd int, name, path string, depth int) error {
 	}
 	// A writer may add entries while the directory is emptied.
 	for range 3 {
-		fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
-		if err != nil {
-			return &os.PathError{Op: "open", Path: path, Err: err}
-		}
-		d := os.NewFile(uintptr(fd), path)
-		err = emptyDir(d, fd, path, depth)
-		d.Close()
-		if err != nil {
+		if err := emptyDir(dirfd, name, path, depth); err != nil {
 			return err
 		}
 		err = unix.Unlinkat(dirfd, name, unix.AT_REMOVEDIR)
@@ -132,20 +122,37 @@ func removeAt(dirfd int, name, path string, depth int) error {
 	return &os.PathError{Op: "unlinkat", Path: path, Err: unix.ENOTEMPTY}
 }
 
-// emptyDir removes every entry of the open directory d (descriptor fd).
-func emptyDir(d *os.File, fd int, path string, depth int) error {
-	for {
-		names, err := d.Readdirnames(1024)
-		for _, n := range names {
-			if rerr := removeAt(fd, n, filepath.Join(path, n), depth+1); rerr != nil {
-				return rerr
-			}
-		}
-		if errors.Is(err, io.EOF) {
+// emptyDir removes every entry of the directory name inside dirfd. It reads
+// one batch, removes it and closes the directory before reading the next
+// from a fresh open, as os.RemoveAll does: on file systems whose directory
+// offsets shift when entries go (APFS, NFS, some FUSE ones), reading on
+// through a stream the removals changed skips entries (Go issue #20841).
+// A full batch was removed in full, so every reopen makes progress;
+// maxRemoveBatches bounds a writer that keeps adding entries.
+func emptyDir(dirfd int, name, path string, depth int) error {
+	for range maxRemoveBatches {
+		fd, err := unix.Openat(dirfd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if errors.Is(err, unix.ENOENT) {
 			return nil
 		}
 		if err != nil {
-			return err
+			return &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		d := os.NewFile(uintptr(fd), path)
+		names, rerr := d.Readdirnames(removeBatch)
+		for _, n := range names {
+			if err := removeAt(fd, n, filepath.Join(path, n), depth+1); err != nil {
+				d.Close()
+				return err
+			}
+		}
+		d.Close()
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return rerr
+		}
+		if len(names) < removeBatch {
+			return nil
 		}
 	}
+	return fmt.Errorf("plainfile: %s still fills more than %d batches of %d entries", path, maxRemoveBatches, removeBatch)
 }

@@ -88,15 +88,18 @@ func TestRemoveAllBelowRefusesTheRootItself(t *testing.T) {
 func TestRemoveAllBelowBoundsDepthAndReadsLargeDirectories(t *testing.T) {
 	root := t.TempDir()
 	wide := filepath.Join(root, "wide")
-	os.MkdirAll(wide, 0o700)
-	for i := range 3000 {
-		os.WriteFile(filepath.Join(wide, strconv.Itoa(i)), nil, 0o600)
-	}
-	if err := RemoveAllBelow(root, "wide"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(wide); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("wide stayed: %v", err)
+	// An exact multiple of the batch ends on a full batch and an empty reopen.
+	for _, n := range []int{3000, 2 * removeBatch} {
+		os.MkdirAll(filepath.Join(wide, "sub"), 0o700)
+		for i := range n {
+			os.WriteFile(filepath.Join(wide, strconv.Itoa(i)), nil, 0o600)
+		}
+		if err := RemoveAllBelow(root, "wide"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(wide); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("wide (%d entries) stayed: %v", n, err)
+		}
 	}
 
 	p := root
