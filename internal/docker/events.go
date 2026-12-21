@@ -152,7 +152,12 @@ func (w eventWatch) stream(ctx context.Context, fn func(ContainerEvent), lost bo
 			return healthy, delivered, err
 		case <-settled:
 			becameHealthy()
-		case m := <-msgs:
+		case m, ok := <-msgs:
+			// A closed message channel ends the stream: read on, it would
+			// spin on zero messages and report each as a healthy delivery.
+			if !ok {
+				return healthy, delivered, io.EOF
+			}
 			delivered = true
 			becameHealthy()
 			if name := m.Actor.Attributes["name"]; name != "" {
