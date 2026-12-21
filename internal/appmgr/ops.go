@@ -398,6 +398,29 @@ func (m *Manager) claimProcessing(id float64, listed uint64) bool {
 		return false
 	}
 	m.processing[id] = true
+	m.mu.Unlock()
+	m.reportHeld(id)
+	return true
+}
+
+// reserveProcessing takes the processing lock for a new id from inside
+// cfg.Mutate, so the lock is held the moment the record becomes visible.
+// It takes only m.mu, a leaf lock, and reports nothing; the caller calls
+// reportHeld once the config lock is released, since that reads the config.
+func (m *Manager) reserveProcessing(id float64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.processing[id] {
+		return false
+	}
+	m.processing[id] = true
+	return true
+}
+
+// reportHeld tells the deploy watcher that an operation now holds id.
+// It must not run under the config lock.
+func (m *Manager) reportHeld(id float64) {
+	m.mu.Lock()
 	w := m.deploys
 	m.mu.Unlock()
 	if w != nil {
@@ -417,7 +440,6 @@ func (m *Manager) claimProcessing(id float64, listed uint64) bool {
 			w.DeployStarted(name)
 		}
 	}
-	return true
 }
 
 func (m *Manager) unlockProcessing(id float64) {

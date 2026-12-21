@@ -952,9 +952,18 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 	}
 
 	var appID any
+	var idNum float64
+	held := false
 	m.cfg.Mutate(func() {
+		idNum = m.getNextIDLocked()
+		// Held before the record is visible, so no operation that finds
+		// the new id (restart, stop, delete) can take the app before its
+		// first start.
+		if held = m.reserveProcessing(idNum); !held {
+			return
+		}
 		app := map[string]any{
-			"id":   m.getNextIDLocked(),
+			"id":   idNum,
 			"name": name,
 			"type": "git",
 			"git": map[string]any{
@@ -989,13 +998,11 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 		m.apps = append(m.apps, app)
 		m.saveAppsLocked()
 	})
-	// Held before the record is announced, so no operation on the new id
-	// can take the app before its first start.
-	idNum, _ := appID.(float64)
-	if !m.tryLockProcessing(idNum) {
+	if !held {
 		logCtrl.Finalize(false)
 		return res(false, __("App %s is already being processed.", name))
 	}
+	m.reportHeld(idNum)
 
 	m.hubTrigger("app.list")
 

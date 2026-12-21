@@ -83,3 +83,26 @@ func TestProcessingLockIsReportedAsADeploy(t *testing.T) {
 		t.Fatalf("events %v", w.events)
 	}
 }
+
+// A new record is held from inside the config write lock, so it is never
+// visible unheld, and reported as a deploy once that lock is released.
+func TestReservedProcessingHoldsANewRecord(t *testing.T) {
+	fx := newFixture(t, []any{})
+	fx.cfg.Mutate(func() { fx.m.apps = fx.m.loadAppsFromConfig() })
+	w := &deployLog{}
+	fx.m.SetDeployWatcher(w)
+	held := false
+	fx.cfg.Mutate(func() {
+		if held = fx.m.reserveProcessing(1); held {
+			fx.m.apps = append(fx.m.apps, map[string]any{"id": float64(1), "name": "web"})
+		}
+	})
+	if !held || fx.m.tryLockProcessing(1) || fx.m.reserveProcessing(1) {
+		t.Fatal("the new record was not held")
+	}
+	fx.m.reportHeld(1)
+	fx.m.unlockProcessing(1)
+	if strings.Join(w.events, ",") != "start web,end web" {
+		t.Fatalf("events %v", w.events)
+	}
+}
