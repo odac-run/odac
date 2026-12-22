@@ -165,7 +165,7 @@ func (fx *preflightFixture) cdn(t *testing.T) http.Handler {
 }
 
 func (fx *preflightFixture) http(names ...string) verdict {
-	return fx.p.checkHTTP(context.Background(), names)
+	return combine(fx.p.checkHTTP(context.Background(), names))
 }
 
 func wantReach(t *testing.T, v verdict, want reachState, reason string) {
@@ -359,7 +359,7 @@ func TestPreflightHTTPStopsWhenCancelled(t *testing.T) {
 		cancel()
 	}))
 	done := make(chan verdict, 1)
-	go func() { done <- fx.p.checkHTTP(ctx, []string{"example.com"}) }()
+	go func() { done <- combine(fx.p.checkHTTP(ctx, []string{"example.com"})) }()
 	select {
 	case v := <-done:
 		wantReach(t, v, reachUnknown, "")
@@ -443,7 +443,7 @@ func TestPreflightDNS(t *testing.T) {
 			fx, _ := zoneFixture(t, c.zones...)
 			c.setup(fx)
 			// The wildcard and the apex share one record.
-			wantReach(t, fx.p.checkDNS(context.Background(), []string{"example.com", "*.example.com"}), c.want, c.reason)
+			wantReach(t, combine(fx.p.checkDNS(context.Background(), []string{"example.com", "*.example.com"})), c.want, c.reason)
 			if left := fx.txt(challenge); len(left) != 0 {
 				t.Fatalf("probe record left behind: %v", left)
 			}
@@ -465,7 +465,7 @@ func TestPreflightDNSKeepsARunningChallenge(t *testing.T) {
 	real.Record(map[string]any{"name": challenge, "type": "TXT", "value": "order", "unique": true})
 	fx.net.onTXT = func(_, name string) []string { return fx.txt(name) }
 
-	wantReach(t, fx.p.checkDNS(context.Background(), []string{"example.com"}), reachYes, "")
+	wantReach(t, combine(fx.p.checkDNS(context.Background(), []string{"example.com"})), reachYes, "")
 	if left := fx.txt(challenge); len(left) != 1 || left[0] != "order" {
 		t.Fatalf("challenge record = %v", left)
 	}
@@ -483,7 +483,7 @@ func TestPreflightDNSReplacedByAnOrder(t *testing.T) {
 		})
 		return fx.txt(name)
 	}
-	wantReach(t, fx.p.checkDNS(context.Background(), []string{"example.com"}), reachUnknown, "another order")
+	wantReach(t, combine(fx.p.checkDNS(context.Background(), []string{"example.com"})), reachUnknown, "another order")
 	if left := fx.txt(challenge); len(left) != 1 || left[0] != "order" {
 		t.Fatalf("challenge record = %v", left)
 	}

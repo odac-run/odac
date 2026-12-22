@@ -44,10 +44,11 @@ const (
 	reachNo                        // the validator is certain to fail too
 )
 
-// reachChecker is the preflight as SSL sees it; *preflight implements it.
+// reachChecker is the preflight as SSL sees it; *preflight implements it. Both
+// return one verdict per name, in the order of names.
 type reachChecker interface {
-	checkHTTP(ctx context.Context, names []string) verdict
-	checkDNS(ctx context.Context, names []string) verdict
+	checkHTTP(ctx context.Context, names []string) []verdict
+	checkDNS(ctx context.Context, names []string) []verdict
 }
 
 // preflightEnabled limits the preflight to Let's Encrypt, production and
@@ -73,37 +74,123 @@ const (
 
 // orderPlan is the preflight's decision about one order.
 type orderPlan struct {
+	names  []string // names worth asking for
+	left   []leftName
 	types  []string // challenge types worth an order, in the order to try them
 	held   string   // why there are none: every route is certain to fail
 	proven proof
 }
 
-// challengePlan decides what to try. Only proof of failure removes a type: an
-// unknown result keeps it.
-func challengePlan(ctx context.Context, check reachChecker, names []string) orderPlan {
-	var web verdict
-	wildcard := hasWildcard(names) // HTTP-01 cannot validate one
-	if !wildcard {
-		if web = check.checkHTTP(ctx, names); web.reach == reachYes {
-			return orderPlan{types: []string{"http-01", "dns-01"}, proven: provenHTTP}
+// leftName is an optional name the order goes without.
+type leftName struct{ name, reason string }
+
+// findings are one challenge type's verdicts by name.
+type findings map[string]verdict
+
+func newFindings(names []string, verdicts []verdict) findings {
+	f := findings{}
+	for i, name := range names {
+		f[name] = verdicts[i]
+	}
+	return f
+}
+
+// of is the verdict for an order of names.
+func (f findings) of(names []string) verdict {
+	out := make([]verdict, len(names))
+	for i, name := range names {
+		out[i] = f[name]
+	}
+	return combine(out)
+}
+
+// optionalName reports whether name is one ODAC adds to every domain by itself.
+// Whoever hosts DNS elsewhere often has no record for it, or points it to
+// another server, and that must not cost the domain its certificate.
+func optionalName(domain, name string) bool {
+	return name == "www."+domain || name == "mail."+domain
+}
+
+// challengePlan decides what to ask for and how. Only proof of failure removes
+// a type: an unknown result keeps it. An optional name is given up only when the
+// order would fail because of it and would not without it.
+func challengePlan(ctx context.Context, check reachChecker, domain string, names []string) orderPlan {
+	var web, zone findings   // nil: not asked
+	if !hasWildcard(names) { // HTTP-01 cannot validate one
+		web = newFindings(names, check.checkHTTP(ctx, names))
+		if web.of(names).reach == reachYes {
+			return decide(names, web, nil)
 		}
 	}
-	zone := check.checkDNS(ctx, names)
+	zone = newFindings(names, check.checkDNS(ctx, names))
 
-	var plan orderPlan
-	if !wildcard && web.reach != reachNo {
-		plan.types = append(plan.types, "http-01")
+	full := decide(names, web, zone)
+	var required, optional []string
+	for _, name := range names {
+		if optionalName(domain, name) {
+			optional = append(optional, name)
+		} else {
+			required = append(required, name)
+		}
 	}
-	if zone.reach != reachNo {
+	if full.proven != 0 || len(optional) == 0 {
+		return full
+	}
+	base := decide(required, web, zone)
+	switch {
+	case len(base.types) == 0:
+		return base // held for its own reasons, not for an optional name's
+	case base.proven == 0 && len(full.types) > 0:
+		return full // nothing says that the optional names are the problem
+	}
+
+	// All names of an order share its challenge type, so they are measured
+	// against the required names' best route.
+	route := web
+	if web == nil || (base.proven&provenHTTP == 0 && (base.proven&provenDNS != 0 || web.of(required).reach == reachNo)) {
+		route = zone
+	}
+	works := route.of(required).reach == reachYes
+	var kept []string
+	var left []leftName
+	for _, name := range names {
+		v := route[name]
+		if optionalName(domain, name) && (v.reach == reachNo || (works && v.reach == reachUnknown && v.elsewhere)) {
+			left = append(left, leftName{name: name, reason: v.reason})
+			continue
+		}
+		kept = append(kept, name)
+	}
+	plan := decide(kept, web, zone)
+	plan.left = left
+	return plan
+}
+
+// decide is the plan for an order of exactly these names.
+func decide(names []string, web, zone findings) orderPlan {
+	plan := orderPlan{names: names}
+	var http, dns verdict
+	if web != nil {
+		if http = web.of(names); http.reach != reachNo {
+			plan.types = append(plan.types, "http-01")
+		}
+	}
+	if zone != nil {
+		dns = zone.of(names)
+	}
+	if zone == nil || dns.reach != reachNo {
 		plan.types = append(plan.types, "dns-01")
 	}
-	if zone.reach == reachYes {
+	switch {
+	case http.reach == reachYes:
+		plan.proven = provenHTTP
+	case dns.reach == reachYes:
 		plan.proven = provenDNS
 	}
 	if len(plan.types) == 0 {
-		plan.held = "DNS-01: " + zone.reason
-		if !wildcard {
-			plan.held = "HTTP-01: " + web.reason + "; " + plan.held
+		plan.held = "DNS-01: " + dns.reason
+		if web != nil {
+			plan.held = "HTTP-01: " + http.reason + "; " + plan.held
 		}
 	}
 	return plan
@@ -120,6 +207,9 @@ type verdict struct {
 	reason string
 	// noRoute marks an IPv6 address this server cannot even try.
 	noRoute bool
+	// elsewhere marks an unknown result met at an address that is not this
+	// server's. It is no proof, since only this client may have been refused.
+	elsewhere bool
 }
 
 const (
@@ -212,18 +302,18 @@ func newPreflight(cfg *config.Store, dnsSvc DNSService, proxy ProxyService) *pre
 	}
 }
 
-// checkHTTP reports whether HTTP-01 can validate every name. names must hold no
+// checkHTTP reports for each name whether HTTP-01 can validate it. names must hold no
 // wildcard, since HTTP-01 cannot validate one.
-func (p *preflight) checkHTTP(ctx context.Context, names []string) verdict {
+func (p *preflight) checkHTTP(ctx context.Context, names []string) []verdict {
 	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()
 
 	if p.proxy == nil {
-		return verdict{reach: reachNo, reason: "the proxy is not running"}
+		return slices.Repeat([]verdict{{reach: reachNo, reason: "the proxy is not running"}}, len(names))
 	}
 	token, value := probeValue(), probeValue()
 	if err := p.proxy.SetACMEChallenge(token, value); err != nil {
-		return verdict{reach: reachNo, reason: "the proxy cannot serve a challenge: " + err.Error()}
+		return slices.Repeat([]verdict{{reach: reachNo, reason: "the proxy cannot serve a challenge: " + err.Error()}}, len(names))
 	}
 	defer p.proxy.DeleteACMEChallenge(token)
 
@@ -233,9 +323,9 @@ func (p *preflight) checkHTTP(ctx context.Context, names []string) verdict {
 	})
 }
 
-// checkDNS reports whether DNS-01 can validate every name, which it can as soon
+// checkDNS reports for each name whether DNS-01 can validate it, which it can as soon
 // as public DNS reads the zones ODAC serves, whatever happens on port 80.
-func (p *preflight) checkDNS(ctx context.Context, names []string) verdict {
+func (p *preflight) checkDNS(ctx context.Context, names []string) []verdict {
 	ctx, cancel := context.WithTimeout(ctx, preflightTimeout)
 	defer cancel()
 
@@ -270,15 +360,18 @@ func (p *preflight) checkDNS(ctx context.Context, names []string) verdict {
 		p.dns.SyncConfig()
 	}
 
-	return eachName(bases, func(base string) verdict {
+	found := newFindings(bases, eachName(bases, func(base string) verdict {
 		return p.txtName(ctx, base, value, zoned[base])
-	})
+	}))
+	out := make([]verdict, len(names))
+	for i, name := range names {
+		out[i] = found[strings.TrimPrefix(name, "*.")]
+	}
+	return out
 }
 
-// eachName probes names in parallel. The order needs all of them, so one
-// certain failure decides, then one unknown. The first name in order supplies
-// the reason, which keeps it stable between runs.
-func eachName(names []string, probe func(name string) verdict) verdict {
+// eachName probes names in parallel.
+func eachName(names []string, probe func(name string) verdict) []verdict {
 	results := make([]verdict, len(names))
 	slots := make(chan struct{}, preflightParallel)
 	var wg sync.WaitGroup
@@ -295,12 +388,12 @@ func eachName(names []string, probe func(name string) verdict) verdict {
 		}()
 	}
 	wg.Wait()
-
-	return combine(results)
+	return results
 }
 
-// combine is reachYes only when every result is: no beats unknown, unknown
-// beats yes.
+// combine is the verdict for an order, which needs every name: no beats unknown,
+// unknown beats yes. The first name in order supplies the reason, which keeps it
+// stable between runs.
 func combine(results []verdict) verdict {
 	out := verdict{reach: reachYes}
 	for _, r := range results {
@@ -344,13 +437,17 @@ func (p *preflight) httpName(ctx context.Context, name, token, value string, own
 	// answers alike on both families, so the addresses it can try decide. Were
 	// they to stay unknown, no name with an AAAA record could ever be refused.
 	fallback := results[0]
-	for _, r := range results {
-		if r.reach == reachUnknown && !r.noRoute {
-			return r
-		}
-		if r.reach == reachNo {
+	var unknown *verdict
+	for i, r := range results {
+		switch {
+		case r.reach == reachNo:
 			fallback = r
+		case !r.noRoute && (unknown == nil || (unknown.elsewhere && !r.elsewhere)):
+			unknown = &results[i]
 		}
+	}
+	if unknown != nil {
+		return *unknown
 	}
 	return fallback
 }
@@ -450,10 +547,12 @@ func (p *preflight) fetch(ctx context.Context, name string, addr netip.Addr, tok
 		return wrongAnswer(from, own, "it redirects where the validator does not follow")
 	}
 	if err != nil {
+		noRoute := noIPv6Route(addr, err)
 		return verdict{
-			reach:   reachUnknown,
-			reason:  "no answer from " + from.String(),
-			noRoute: noIPv6Route(addr, err),
+			reach:     reachUnknown,
+			reason:    "no answer from " + from.String(),
+			noRoute:   noRoute,
+			elsewhere: !noRoute && isStranger(from, own),
 		}
 	}
 	defer res.Body.Close()
@@ -469,7 +568,7 @@ func (p *preflight) fetch(ctx context.Context, name string, addr netip.Addr, tok
 		return wrongAnswer(from, own, fmt.Sprintf("another server answers (HTTP %d)", code))
 	default:
 		// 401, 403, 429 and 5xx may be meant for this client or this moment.
-		return verdict{reach: reachUnknown, reason: fmt.Sprintf("HTTP %d from %s", code, from)}
+		return verdict{reach: reachUnknown, reason: fmt.Sprintf("HTTP %d from %s", code, from), elsewhere: isStranger(from, own)}
 	}
 }
 
@@ -478,17 +577,28 @@ func (p *preflight) fetch(ctx context.Context, name string, addr netip.Addr, tok
 // outside never sees. While the server does not know its public address (early
 // after a start, or every lookup service failed) nobody can be told a stranger.
 func wrongAnswer(from netip.Addr, own map[netip.Addr]bool, reason string) verdict {
-	known := false
-	for addr := range own {
-		known = known || netutil.IsPublicAddr(addr)
-	}
-	if !known {
+	if !knowsItself(own) {
 		return verdict{reach: reachUnknown, reason: "the server does not know its own public address yet"}
 	}
 	if own[from] {
 		return verdict{reach: reachUnknown, reason: "the server cannot check its own address " + from.String()}
 	}
 	return verdict{reach: reachNo, reason: reason + " at " + from.String()}
+}
+
+// knowsItself reports whether the server's public address is among own.
+func knowsItself(own map[netip.Addr]bool) bool {
+	for addr := range own {
+		if netutil.IsPublicAddr(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// isStranger reports whether addr certainly belongs to somebody else.
+func isStranger(addr netip.Addr, own map[netip.Addr]bool) bool {
+	return knowsItself(own) && !own[addr]
 }
 
 // ownAddrs is the server's detected address set.

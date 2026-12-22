@@ -38,6 +38,6 @@ odac domain add mysite.com my-web-app
     -   **CNAME record** for `www` subdomain.
     -   **MX records** for mail handling.
     -   **SPF and DMARC records** for email security.
-3.  **SSL Provisioning:** ODAC initiates a Let's Encrypt SSL certificate request for the domain and its `www` and `mail` subdomains. All of them must be reachable, see [How SSL Certificates Are Issued](../04-ssl/02-how-certificates-are-issued.md).
+3.  **SSL Provisioning:** ODAC initiates a Let's Encrypt SSL certificate request for the domain and its `www` and `mail` subdomains. A subdomain that is not reachable yet is left out and added later, see [How SSL Certificates Are Issued](../04-ssl/02-how-certificates-are-issued.md).
 
 > 📝 **Note:** For local development, you can add `localhost` as a domain. DNS and SSL provisioning will be skipped for `localhost`.

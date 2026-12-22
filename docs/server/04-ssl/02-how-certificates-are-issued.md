@@ -8,7 +8,16 @@ ODAC requests and renews Let's Encrypt certificates on its own. Let's Encrypt li
 - A subdomain is removed.
 - You run `odac ssl renew`.
 
-One certificate covers the domain and all of its subdomains, including the `www` and `mail` subdomains that ODAC adds. **Every one of these names has to pass.** A single name that is missing from DNS holds back the whole certificate.
+One certificate covers the domain and all of its subdomains. **The domain and every subdomain you added have to pass**: a single one that is missing from DNS holds back the whole certificate.
+
+### The `www` and `mail` Subdomains
+ODAC adds `www` and `mail` to every domain, so these two are optional:
+
+- If the domain passes but `www` or `mail` does not, the certificate is issued without that name. The SSL log says which one and why.
+- ODAC checks the missing name about every 30 minutes and requests a new certificate with it once it works. You do not have to do anything.
+- A name that the current certificate already covers is not dropped right away. ODAC waits for it until 7 days before the certificate expires, then renews without it. Only a new subdomain of yours that needs a certificate ends this wait early.
+
+Until a missing name is added, opening it over HTTPS on this server shows a certificate warning.
 
 ### The Check Before a Request
 Let's Encrypt accepts either of two proofs, and ODAC tries both the way Let's Encrypt would:
@@ -26,29 +35,26 @@ Let's Encrypt accepts either of two proofs, and ODAC tries both the way Let's En
 ### Using Cloudflare or Another CDN
 Proxied (orange cloud) domains work. Set them up like this:
 
-1. Create a DNS record at Cloudflare for the domain **and for `www` and `mail`**, pointing to your server. ODAC's own DNS records are not used while the nameservers belong to Cloudflare.
+1. Create a DNS record at Cloudflare for the domain, and for `www` and `mail` if you use them, pointing to your server. ODAC's own DNS records are not used while the nameservers belong to Cloudflare.
 2. Keep `mail` on **DNS only** (grey cloud), since Cloudflare's proxy does not carry mail traffic.
 3. Set the SSL/TLS mode to **Full**. Do not use **Flexible**: ODAC redirects HTTP to HTTPS, which ends in a redirect loop.
 4. Switch to **Full (strict)** once the first certificate is issued. Before that the server only has a self-signed certificate, which strict mode rejects.
 
 **Always Use HTTPS** can stay on in **Full** mode. Firewall rules, bot challenges and login pages (such as Cloudflare Access) must let `/.well-known/acme-challenge/` through.
 
-If you do not need one of the default subdomains, remove it and ODAC requests a certificate without it:
-```bash
-odac domain delete mail.example.com
-```
-> **Note:** mail clients that connect to `mail.example.com` need that name in the certificate. Keep it if you use mail on this domain.
+> **Note:** mail clients that connect to `mail.example.com` need that name in the certificate. If you use ODAC's mail on this domain, make sure its DNS record exists.
 
 ### Why a Certificate Is on Hold
 The reason is written to the SSL log, which you can watch with `odac debug`. It is logged once and again only when it changes:
 ```
-SSL certificate for example.com not requested, validation cannot succeed yet. Checking again on its own. HTTP-01: www.example.com: it has no A or AAAA record in public DNS; DNS-01: example.com: its DNS is not served by ODAC
+SSL certificate for example.com not requested, validation cannot succeed yet. Checking again on its own. HTTP-01: example.com: it has no A or AAAA record in public DNS; DNS-01: example.com: its DNS is not served by ODAC
 ```
 Fixing **either** the HTTP-01 or the DNS-01 part is enough.
 
 | Reason | What to do |
 |---|---|
-| `it has no A or AAAA record in public DNS` | Create the record for the name shown, or remove that subdomain |
+| `it has no A or AAAA record in public DNS` | Create the record for the name shown, or remove that subdomain with `odac domain delete` |
+| `... the current certificate still covers ...` | `www` or `mail` stopped working. Repair its DNS record, or remove the subdomain if you no longer need it |
 | `its DNS record points to the private address ...` | Point the record to the server's public address |
 | `its nameservers do not answer` | Check the nameservers set at your registrar. If they are this server, open port 53 (UDP and TCP) |
 | `another server answers (HTTP ...)` | The record points to another server or a parking page, or the CDN forwards to the wrong origin |

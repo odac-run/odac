@@ -19,12 +19,36 @@ type fakeReach struct {
 	web, zone           verdict
 	webCalls, zoneCalls int
 	onHTTP              func(ctx context.Context)
+	names               map[string]nameReach // names that differ from web and zone
 }
 
-func (f *fakeReach) checkHTTP(ctx context.Context, _ []string) verdict {
+type nameReach struct{ web, zone verdict }
+
+func (f *fakeReach) setName(name string, web, zone verdict) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.names == nil {
+		f.names = map[string]nameReach{}
+	}
+	f.names[name] = nameReach{web, zone}
+}
+
+// each is one verdict per name. f.mu must be held.
+func (f *fakeReach) each(names []string, def verdict, pick func(nameReach) verdict) []verdict {
+	out := make([]verdict, len(names))
+	for i, name := range names {
+		out[i] = def
+		if n, ok := f.names[name]; ok {
+			out[i] = pick(n)
+		}
+	}
+	return out
+}
+
+func (f *fakeReach) checkHTTP(ctx context.Context, names []string) []verdict {
 	f.mu.Lock()
 	f.webCalls++
-	v, hook := f.web, f.onHTTP
+	v, hook := f.each(names, f.web, func(n nameReach) verdict { return n.web }), f.onHTTP
 	f.mu.Unlock()
 	if hook != nil {
 		hook(ctx)
@@ -32,11 +56,11 @@ func (f *fakeReach) checkHTTP(ctx context.Context, _ []string) verdict {
 	return v
 }
 
-func (f *fakeReach) checkDNS(context.Context, []string) verdict {
+func (f *fakeReach) checkDNS(_ context.Context, names []string) []verdict {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.zoneCalls++
-	return f.zone
+	return f.each(names, f.zone, func(n nameReach) verdict { return n.zone })
 }
 
 func (f *fakeReach) set(web, zone verdict) {

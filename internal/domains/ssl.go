@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -46,19 +47,36 @@ type orderOpts struct {
 type sslRun struct {
 	ctx    context.Context
 	cancel context.CancelFunc
+	why    trigger
 }
 
-func newSSLRun() *sslRun {
+func newSSLRun(why trigger) *sslRun {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &sslRun{ctx: ctx, cancel: cancel}
+	return &sslRun{ctx: ctx, cancel: cancel, why: why}
 }
+
+// trigger is what asked for a run.
+type trigger int
+
+const (
+	// scheduled: the scan found a certificate missing, expiring or incomplete.
+	scheduled trigger = iota
+	// requested: the operator or a domain change asked. It lifts a hold, and the
+	// backoff as far as the CA's hourly limit allows, since what failed before
+	// may just have been repaired.
+	requested
+	// extension: the certificate is fine except for an optional name. The run
+	// orders only if it gains one, and otherwise leaves no trace.
+	extension
+)
 
 func (r *sslRun) isCancelled() bool { return r.ctx.Err() != nil }
 
 // domainState is one #checked entry: SAN-check throttle, error backoff, CA
 // rate limit and preflight hold.
 type domainState struct {
-	lastSanCheck time.Time
+	lastSanCheck  time.Time
+	nextExtension time.Time // next check of the optional names left out
 
 	errorCount   int       // orders that failed in a row
 	offlineCount int       // failures in a row to reach the CA at all
@@ -89,6 +107,12 @@ const (
 	// maxHold is the longest wait between two preflights of a held domain, and
 	// so the longest a repaired DNS record goes unnoticed.
 	maxHold = 30 * time.Minute
+	// extendEvery paces the check of optional names a certificate goes without.
+	extendEvery = 30 * time.Minute
+	// keepNames is how long before its end a certificate may lose an optional
+	// name it covers. Renewal starts weeks earlier, so an outage has time to pass
+	// before it costs mail clients or visitors a working name.
+	keepNames = 7 * 24 * time.Hour
 )
 
 // orderBackoff follows a failed order, the last step repeating: at most two in
@@ -327,61 +351,103 @@ func (s *SSL) scan() {
 			st.lastSanCheck = s.now()
 		}
 		s.mu.Unlock()
-		if due && s.checkSanMismatch(domain) {
+		if !due {
+			continue
+		}
+		switch missing, onlyOptional := s.checkSanMismatch(domain); {
+		case missing && onlyOptional && s.preflight != nil:
+			s.extend(domain)
+		case missing:
 			s.log.Log("Detected missing subdomains in SSL certificate for %s. Queuing renewal.", domain)
 			s.ssl(domain)
 		}
 	}
 }
 
-// checkSanMismatch ports #checkSanMismatch: parse the saved cert and verify
-// every expected name (domain + subdomains, wildcard-aware) is in its SANs.
-func (s *SSL) checkSanMismatch(domain string) bool {
+// extend checks now and then whether the optional names a certificate goes
+// without have become reachable.
+func (s *SSL) extend(domain string) {
+	s.mu.Lock()
+	st := s.stateLocked(domain)
+	due := !st.nextExtension.After(s.now())
+	if due {
+		st.nextExtension = s.now().Add(extendEvery)
+	}
+	s.mu.Unlock()
+	if due {
+		s.run(domain, extension)
+	}
+}
+
+// errNoPEM is a certificate file without a certificate in it.
+var errNoPEM = errors.New("no PEM block")
+
+// savedCert reads the domain's current certificate. missing tells a file that is
+// not there from one that cannot be parsed.
+func (s *SSL) savedCert(domain string) (cert *x509.Certificate, missing bool, err error) {
 	var certPath string
-	var subdomains []any
 	s.cfg.View(func() {
 		domains, _ := s.cfg.Get("domains").(map[string]any)
 		record, _ := domains[domain].(map[string]any)
 		cert, _ := record["cert"].(map[string]any)
 		ssl, _ := cert["ssl"].(map[string]any)
 		certPath, _ = ssl["cert"].(string)
-		if subs, ok := record["subdomain"].([]any); ok {
-			subdomains = append([]any(nil), subs...)
-		}
 	})
-
 	if certPath == "" {
-		return true // missing cert, needs generation
+		return nil, true, os.ErrNotExist
 	}
 	raw, err := os.ReadFile(certPath)
 	if err != nil {
-		return true
+		return nil, true, err
 	}
 	block, _ := pem.Decode(raw)
 	if block == nil {
-		s.log.Error("Failed to parse certificate for SAN check for %s: %s", domain, "no PEM block")
-		return false
+		return nil, false, errNoPEM
 	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	cert, err = x509.ParseCertificate(block.Bytes)
+	return cert, false, err
+}
+
+// subdomains copies the record's subdomain list.
+func (s *SSL) subdomains(domain string) []any {
+	var out []any
+	s.cfg.View(func() {
+		domains, _ := s.cfg.Get("domains").(map[string]any)
+		record, _ := domains[domain].(map[string]any)
+		if subs, ok := record["subdomain"].([]any); ok {
+			out = append([]any(nil), subs...)
+		}
+	})
+	return out
+}
+
+// checkSanMismatch ports #checkSanMismatch: parse the saved cert and verify
+// every expected name (domain + subdomains, wildcard-aware) is in its SANs.
+// onlyOptional tells that nothing but optional names is missing, which a
+// certificate issued without them shows for as long as it lives.
+func (s *SSL) checkSanMismatch(domain string) (mismatch, onlyOptional bool) {
+	cert, missing, err := s.savedCert(domain)
+	if missing {
+		return true, false // missing cert, needs generation
+	}
 	if err != nil {
 		s.log.Error("Failed to parse certificate for SAN check for %s: %s", domain, err.Error())
-		return false
+		return false, false
 	}
 
-	sans := map[string]bool{}
-	for _, name := range cert.DNSNames {
-		sans[name] = true
-	}
-
-	expected := expectedNames(domain, subdomains)
+	expected := expectedNames(domain, s.subdomains(domain))
+	onlyOptional = true
 	for _, name := range expected {
-		if !sans[name] {
-			s.log.Log("SSL SAN Mismatch for %s. Expected: [%s], Found: [%s]",
-				domain, strings.Join(expected, ", "), strings.Join(cert.DNSNames, ", "))
-			return true
+		if !slices.Contains(cert.DNSNames, name) {
+			mismatch = true
+			onlyOptional = onlyOptional && optionalName(domain, name)
 		}
 	}
-	return false
+	if mismatch && !(onlyOptional && s.preflight != nil) {
+		s.log.Log("SSL SAN Mismatch for %s. Expected: [%s], Found: [%s]",
+			domain, strings.Join(expected, ", "), strings.Join(cert.DNSNames, ", "))
+	}
+	return mismatch, onlyOptional
 }
 
 // expectedNames builds the SAN list for a domain record: the domain itself
@@ -440,24 +506,25 @@ func (s *SSL) Renew(domainArg any) api.Result {
 	}
 
 	target := domain
-	s.spawn(func() { s.run(target, true) })
+	s.spawn(func() { s.run(target, requested) })
 	return api.Res(true, __("SSL certificate for domain %s renewed successfully.", domain))
 }
 
 // ssl is the scan's request for a certificate; see run.
-func (s *SSL) ssl(domain string) { s.run(domain, false) }
+func (s *SSL) ssl(domain string) { s.run(domain, scheduled) }
 
 // run ports #ssl: single-flight per domain with cancellation. A second request
 // marks the running one stale and queues a fresh generation, which is fired at
 // the end. A domain that is backed off, held or rate limited no-ops, except
 // that a backed-off one is probed now and then (see approve).
-//
-// fresh is a request by the operator or a domain change. It lifts a hold, and
-// the backoff as far as the CA's hourly limit allows, since what failed before
-// may just have been repaired.
-func (s *SSL) run(domain string, fresh bool) {
+func (s *SSL) run(domain string, why trigger) {
+	fresh := why == requested
 	s.mu.Lock()
 	if run, ok := s.processing[domain]; ok {
+		if why == extension {
+			s.mu.Unlock()
+			return // whatever is running checks the optional names itself
+		}
 		run.cancel()
 		s.queued[domain] = true
 		s.mu.Unlock()
@@ -485,7 +552,7 @@ func (s *SSL) run(domain string, fresh bool) {
 			return
 		}
 	}
-	run := newSSLRun()
+	run := newSSLRun(why)
 	defer run.cancel()
 	s.processing[domain] = run
 	s.mu.Unlock()
@@ -510,7 +577,7 @@ func (s *SSL) run(domain string, fresh bool) {
 	s.mu.Unlock()
 	if requeue {
 		s.log.Log("Processing queued SSL generation for %s", domain)
-		s.spawn(func() { s.run(domain, true) })
+		s.spawn(func() { s.run(domain, requested) })
 	}
 }
 
@@ -563,32 +630,32 @@ func (s *SSL) approve(domain string, seen proof, waiting bool) bool {
 // order, save, with the cancellation checks between each stage. The preflight
 // comes before the client because creating one already registers with the CA.
 func (s *SSL) generate(domain string, run *sslRun, waiting bool) error {
-	var subdomains []any
-	s.cfg.View(func() {
-		domains, _ := s.cfg.Get("domains").(map[string]any)
-		record, _ := domains[domain].(map[string]any)
-		if subs, ok := record["subdomain"].([]any); ok {
-			subdomains = append([]any(nil), subs...)
-		}
-	})
-	names := expectedNames(domain, subdomains)
+	names := expectedNames(domain, s.subdomains(domain))
 
 	challenges := []string{"http-01", "dns-01"}
 	if hasWildcard(names) {
 		challenges = []string{"dns-01"}
 	}
 	if s.preflight != nil {
-		plan := challengePlan(run.ctx, s.preflight, names)
+		plan := challengePlan(run.ctx, s.preflight, domain, names)
 		if run.isCancelled() {
 			s.log.Log("SSL generation for %s cancelled during the reachability check.", domain)
 			return nil
 		}
-		if len(plan.types) == 0 {
-			return &heldError{reason: plan.held}
+		held, gain := s.compare(domain, plan)
+		if run.why == extension && (held != "" || !gain) {
+			return nil // the certificate in use is as good as it can be for now
 		}
-		challenges = plan.types
+		if held != "" {
+			return &heldError{reason: held}
+		}
 		if !s.approve(domain, plan.proven, waiting) {
 			return nil
+		}
+		names, challenges = plan.names, plan.types
+		for _, l := range plan.left {
+			s.log.Log("SSL certificate for %s is requested without %s, which cannot be validated yet. It is added once it can. %s",
+				domain, l.name, l.reason)
 		}
 	}
 
@@ -632,6 +699,37 @@ func (s *SSL) generate(domain string, run *sslRun, waiting bool) error {
 		return errors.New("no certificate returned")
 	}
 	return s.saveCertificate(domain, keyPEM, cert)
+}
+
+// compare weighs a plan against the certificate in use. held is why no order is
+// worth placing now, and gain tells that the order adds a name.
+func (s *SSL) compare(domain string, plan orderPlan) (held string, gain bool) {
+	if len(plan.types) == 0 {
+		return plan.held, false
+	}
+	cert, _, err := s.savedCert(domain)
+	if err != nil {
+		return "", true
+	}
+	requiredGain := false
+	for _, name := range plan.names {
+		if !slices.Contains(cert.DNSNames, name) {
+			gain = true
+			requiredGain = requiredGain || !optionalName(domain, name)
+		}
+	}
+	// A required name is worth losing an optional one, a mere renewal is not
+	// while there is time.
+	until := cert.NotAfter.Add(-keepNames)
+	if !requiredGain && s.now().Before(until) {
+		for _, l := range plan.left {
+			if slices.Contains(cert.DNSNames, l.name) {
+				return fmt.Sprintf("%s (the current certificate still covers %s and is renewed without it after %s)",
+					l.reason, l.name, until.UTC().Format(time.DateOnly)), gain
+			}
+		}
+	}
+	return "", gain
 }
 
 // requestCertificate places the order with each challenge type in turn until
