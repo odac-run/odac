@@ -63,31 +63,50 @@ func preflightEnabled(directory string) bool {
 	return err == nil && strings.HasSuffix(strings.ToLower(u.Hostname()), ".letsencrypt.org")
 }
 
-// challengePlan picks the challenge types worth an order, in the order to try
-// them. None means every route is certain to fail, and held says why. Only
-// proof removes a type: an unknown result keeps it.
-func challengePlan(ctx context.Context, check reachChecker, names []string) (types []string, held string) {
-	if hasWildcard(names) { // HTTP-01 cannot validate a wildcard
-		if v := check.checkDNS(ctx, names); v.reach == reachNo {
-			return nil, "DNS-01: " + v.reason
-		}
-		return []string{"dns-01"}, ""
-	}
+// proof is the set of challenge types a preflight saw working.
+type proof uint8
 
-	web := check.checkHTTP(ctx, names)
-	if web.reach == reachYes {
-		return []string{"http-01", "dns-01"}, ""
+const (
+	provenHTTP proof = 1 << iota
+	provenDNS
+)
+
+// orderPlan is the preflight's decision about one order.
+type orderPlan struct {
+	types  []string // challenge types worth an order, in the order to try them
+	held   string   // why there are none: every route is certain to fail
+	proven proof
+}
+
+// challengePlan decides what to try. Only proof of failure removes a type: an
+// unknown result keeps it.
+func challengePlan(ctx context.Context, check reachChecker, names []string) orderPlan {
+	var web verdict
+	wildcard := hasWildcard(names) // HTTP-01 cannot validate one
+	if !wildcard {
+		if web = check.checkHTTP(ctx, names); web.reach == reachYes {
+			return orderPlan{types: []string{"http-01", "dns-01"}, proven: provenHTTP}
+		}
 	}
 	zone := check.checkDNS(ctx, names)
-	switch {
-	case web.reach == reachNo && zone.reach == reachNo:
-		return nil, "HTTP-01: " + web.reason + "; DNS-01: " + zone.reason
-	case web.reach == reachNo:
-		return []string{"dns-01"}, ""
-	case zone.reach == reachNo:
-		return []string{"http-01"}, ""
+
+	var plan orderPlan
+	if !wildcard && web.reach != reachNo {
+		plan.types = append(plan.types, "http-01")
 	}
-	return []string{"http-01", "dns-01"}, ""
+	if zone.reach != reachNo {
+		plan.types = append(plan.types, "dns-01")
+	}
+	if zone.reach == reachYes {
+		plan.proven = provenDNS
+	}
+	if len(plan.types) == 0 {
+		plan.held = "DNS-01: " + zone.reason
+		if !wildcard {
+			plan.held = "HTTP-01: " + web.reason + "; " + plan.held
+		}
+	}
+	return plan
 }
 
 // hasWildcard reports whether any name is a wildcard.

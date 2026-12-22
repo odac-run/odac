@@ -570,7 +570,7 @@ func TestErrorBackoffSchedule(t *testing.T) {
 	fx.s.now = func() time.Time { return clock }
 
 	// Attempt while backed off must not even create a client.
-	expect := []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, 30 * time.Minute}
+	expect := []time.Duration{10 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 12 * time.Hour}
 	for i, backoff := range expect {
 		fx.s.ssl("expired.com")
 		fx.s.mu.Lock()

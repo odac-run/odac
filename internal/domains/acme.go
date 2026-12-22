@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -61,6 +62,7 @@ func newACMEClient(certDir, directoryURL string, hc *http.Client, log *logx.Logg
 		Key:          key,
 		DirectoryURL: directoryURL,
 		HTTPClient:   hc,
+		RetryBackoff: acmeRetryBackoff,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), registerTimeout)
@@ -71,6 +73,35 @@ func newACMEClient(certDir, directoryURL string, hc *http.Client, log *logx.Logg
 	}
 
 	return &acmeClient{client: client, log: log}, nil
+}
+
+// acmeRetryBackoff paces the library's own retries: 1s doubling to 10s, or what
+// the server asked for. A 429 is never retried here. The library's default waits
+// and repeats the request until the order times out, which keeps hitting a limit
+// that lasts hours and hides it from SSL, whose job that wait is.
+func acmeRetryBackoff(n int, _ *http.Request, res *http.Response) time.Duration {
+	if res.StatusCode == http.StatusTooManyRequests {
+		return 0
+	}
+	if secs, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	return min(time.Second<<min(max(n-1, 0), 4), 10*time.Second)
+}
+
+// rateLimited reports whether the CA refused a request for its rate limits, and
+// the wait it asked for (0 when it named none).
+func rateLimited(err error) (time.Duration, bool) {
+	var e *acme.Error
+	if !errors.As(err, &e) {
+		return 0, false
+	}
+	wait, ok := acme.RateLimit(e)
+	if !ok && e.StatusCode == http.StatusTooManyRequests {
+		// A 429 from in front of the CA carries no ACME problem type.
+		wait, ok = acme.RateLimit(&acme.Error{ProblemType: ":ratelimited", Header: e.Header})
+	}
+	return max(wait, 0), ok
 }
 
 // loadOrCreateAccountKey ports the account-key half of Acme.#init.

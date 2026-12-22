@@ -208,20 +208,6 @@ func TestRenewLiftsTheHold(t *testing.T) {
 	}
 }
 
-// Lifting a hold must not lift the wait a refused order earned.
-func TestRenewKeepsTheErrorBackoff(t *testing.T) {
-	fx, reach := newHeldFixture(t, vYes, vNo)
-	fx.orderer.handler = func(int, orderOpts) (string, error) { return "", errors.New("boom") }
-	fx.s.ssl("example.com")
-	orders := len(fx.orderer.callList())
-
-	fx.s.Renew("example.com")
-	fx.waitIdle(t)
-	if len(fx.orderer.callList()) != orders || reach.probes() != 1 {
-		t.Fatal("renew went around the error backoff")
-	}
-}
-
 // Domain changes come in through Renew, so a new subdomain is checked at once.
 func TestDomainChangeLiftsTheHold(t *testing.T) {
 	fx, reach := newHeldFixture(t, vNo, vNo)
