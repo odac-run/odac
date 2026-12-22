@@ -1,6 +1,7 @@
 package domains
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -43,19 +44,35 @@ type orderOpts struct {
 
 // sslRun is Node's cancellation context ({cancelled: boolean}).
 type sslRun struct {
-	mu        sync.Mutex
-	cancelled bool
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-func (r *sslRun) cancel()           { r.mu.Lock(); r.cancelled = true; r.mu.Unlock() }
-func (r *sslRun) isCancelled() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.cancelled }
+func newSSLRun() *sslRun {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &sslRun{ctx: ctx, cancel: cancel}
+}
 
-// domainState is one #checked entry: SAN-check throttle + error backoff.
+func (r *sslRun) isCancelled() bool { return r.ctx.Err() != nil }
+
+// domainState is one #checked entry: SAN-check throttle, error backoff and
+// preflight hold.
 type domainState struct {
 	lastSanCheck time.Time
 	errorCount   int
 	interval     time.Time // backoff: no new attempt before this instant
+
+	// A held domain never reached the CA, so it is kept apart from the error
+	// backoff: a hold costs nothing to lift and must not lengthen that one.
+	holdCount  int
+	holdUntil  time.Time // no new preflight before this instant
+	holdReason string    // "" while not held
 }
+
+// heldError ends a run whose preflight proved that no challenge can succeed.
+type heldError struct{ reason string }
+
+func (e *heldError) Error() string { return e.reason }
 
 // SSL is the SSL.js singleton: certificate lifecycle over config.domains.
 type SSL struct {
@@ -68,6 +85,8 @@ type SSL struct {
 
 	// newClient is Acme.create(); tests swap in a fake orderer.
 	newClient func() (acmeOrderer, error)
+	// preflight decides whether an order is worth placing; nil places it always.
+	preflight reachChecker
 	now       func() time.Time
 
 	// bg tracks detached renewals (Node's un-awaited #ssl calls) so tests
@@ -110,6 +129,9 @@ func NewSSL(cfg *config.Store, dns DNSService, proxy ProxyService, mail MailServ
 	directory := acmeDirectory()
 	s.newClient = func() (acmeOrderer, error) {
 		return newACMEClient(s.certDir, directory, nil, s.log)
+	}
+	if preflightEnabled(directory) {
+		s.preflight = newPreflight(cfg, dns, proxy)
 	}
 	hardenCertDir(s.certDir)
 	return s
@@ -198,6 +220,9 @@ func (s *SSL) scan() {
 	})
 
 	for _, domain := range names {
+		if domain == "localhost" || ipv4Re.MatchString(domain) {
+			continue // Add gives these no certificate, and no CA would issue one
+		}
 		var skip bool
 		var expiry float64
 		var hasSSL bool
@@ -354,13 +379,15 @@ func (s *SSL) Renew(domainArg any) api.Result {
 	}
 
 	target := domain
+	s.liftHold(target) // the operator or a domain change asks for a fresh look
 	s.spawn(func() { s.ssl(target) })
 	return api.Res(true, __("SSL certificate for domain %s renewed successfully.", domain))
 }
 
 // ssl ports #ssl: single-flight per domain with cancellation — a second
 // request marks the running one stale and queues a fresh generation; the
-// finally block re-fires it. Backed-off domains (recent failures) no-op.
+// finally block re-fires it. Backed-off domains (recent failures) and held ones
+// (the preflight ruled every challenge out) no-op.
 func (s *SSL) ssl(domain string) {
 	s.mu.Lock()
 	if run, ok := s.processing[domain]; ok {
@@ -370,21 +397,25 @@ func (s *SSL) ssl(domain string) {
 		s.log.Log("SSL generation for %s is outdated due to config change. Cancelling current run and queuing fresh generation.", domain)
 		return
 	}
-	if st := s.checked[domain]; st != nil && st.interval.After(s.now()) {
+	if st := s.checked[domain]; st != nil && (st.interval.After(s.now()) || st.holdUntil.After(s.now())) {
 		s.mu.Unlock()
 		return
 	}
-	run := &sslRun{}
+	run := newSSLRun()
+	defer run.cancel()
 	s.processing[domain] = run
 	s.mu.Unlock()
 
 	err := s.generate(domain, run)
-	if err != nil {
-		if !run.isCancelled() {
-			s.handleSSLError(domain, err)
-		} else {
-			s.log.Log("SSL generation for %s cancelled during execution. Suppressing error backoff.", domain)
-		}
+	var held *heldError
+	switch {
+	case err == nil:
+	case run.isCancelled():
+		s.log.Log("SSL generation for %s cancelled during execution. Suppressing error backoff.", domain)
+	case errors.As(err, &held):
+		s.hold(domain, held.reason)
+	default:
+		s.handleSSLError(domain, err)
 	}
 
 	s.mu.Lock()
@@ -401,14 +432,10 @@ func (s *SSL) ssl(domain string) {
 	}
 }
 
-// generate is the try body of #ssl: client, SAN list, key+CSR, order,
-// save — with the cancellation checks between each stage.
+// generate is the try body of #ssl: SAN list, preflight, client, key+CSR,
+// order, save, with the cancellation checks between each stage. The preflight
+// comes before the client because creating one already registers with the CA.
 func (s *SSL) generate(domain string, run *sslRun) error {
-	client, err := s.newClient()
-	if err != nil {
-		return err
-	}
-
 	var subdomains []any
 	s.cfg.View(func() {
 		domains, _ := s.cfg.Get("domains").(map[string]any)
@@ -418,6 +445,28 @@ func (s *SSL) generate(domain string, run *sslRun) error {
 		}
 	})
 	names := expectedNames(domain, subdomains)
+
+	challenges := []string{"http-01", "dns-01"}
+	if hasWildcard(names) {
+		challenges = []string{"dns-01"}
+	}
+	if s.preflight != nil {
+		types, held := challengePlan(run.ctx, s.preflight, names)
+		if run.isCancelled() {
+			s.log.Log("SSL generation for %s cancelled during the reachability check.", domain)
+			return nil
+		}
+		if len(types) == 0 {
+			return &heldError{reason: held}
+		}
+		challenges = types
+		s.releaseHold(domain)
+	}
+
+	client, err := s.newClient()
+	if err != nil {
+		return err
+	}
 
 	if run.isCancelled() {
 		s.log.Log("SSL generation for %s cancelled before CSR creation.", domain)
@@ -440,7 +489,7 @@ func (s *SSL) generate(domain string, run *sslRun) error {
 		return nil
 	}
 
-	cert, err := s.requestCertificate(client, csr, names, run)
+	cert, err := s.requestCertificate(client, csr, names, challenges, run)
 	if err != nil {
 		return err
 	}
@@ -459,33 +508,26 @@ func (s *SSL) generate(domain string, run *sslRun) error {
 	return nil
 }
 
-// requestCertificate ports #requestCertificate: HTTP-01 first (fast, no
-// nameserver delegation needed), DNS-01 as the universal fallback; wildcard
-// orders go straight to DNS-01.
-func (s *SSL) requestCertificate(client acmeOrderer, csr []byte, names []string, run *sslRun) (string, error) {
-	hasWildcard := false
-	for _, d := range names {
-		if strings.HasPrefix(d, "*.") {
-			hasWildcard = true
-			break
+// requestCertificate places the order with each challenge type in turn until
+// one succeeds: HTTP-01 first (fast, no nameserver delegation needed), DNS-01
+// as the fallback, less whatever the preflight or a wildcard ruled out.
+func (s *SSL) requestCertificate(client acmeOrderer, csr []byte, names, challenges []string, run *sslRun) (string, error) {
+	var err error
+	for i, challenge := range challenges {
+		if i > 0 {
+			s.log.Log("%s challenge failed: %s. Falling back to %s...",
+				strings.ToUpper(challenges[i-1]), err.Error(), strings.ToUpper(challenge))
 		}
-	}
-
-	if !hasWildcard {
-		s.log.Log("Attempting SSL via HTTP-01 challenge...")
-		cert, err := s.acmeOrder(client, csr, names, "http-01", run)
-		if err == nil {
+		s.log.Log("Attempting SSL via %s challenge...", strings.ToUpper(challenge))
+		var cert string
+		if cert, err = s.acmeOrder(client, csr, names, challenge, run); err == nil {
 			return cert, nil
 		}
 		if run.isCancelled() {
 			return "", err // propagate cancellation, don't fall back
 		}
-		s.log.Log("HTTP-01 challenge failed: %s. Falling back to DNS-01...", err.Error())
-	} else {
-		s.log.Log("Wildcard domain detected. Skipping HTTP-01 and using DNS-01 exclusively.")
 	}
-
-	return s.acmeOrder(client, csr, names, "dns-01", run)
+	return "", err
 }
 
 // acmeOrder ports #acmeOrder: run the order with challenge callbacks that
@@ -653,6 +695,55 @@ func (s *SSL) saveCertificate(domain, keyPEM, certPEM string) {
 	}
 
 	s.log.Log("SSL certificate successfully generated and saved for domain %s", domain)
+}
+
+// maxHold is the longest wait between two preflights of a held domain, and so
+// the longest a repaired DNS record goes unnoticed.
+const maxHold = 30 * time.Minute
+
+// hold keeps a domain away from the CA until the next preflight: 1m, doubling
+// up to maxHold. It logs only a reason it has not logged yet, since a parked
+// domain would otherwise fill the log for as long as it exists.
+func (s *SSL) hold(domain, reason string) {
+	s.mu.Lock()
+	st := s.checked[domain]
+	if st == nil {
+		st = &domainState{}
+		s.checked[domain] = st
+	}
+	wait := maxHold
+	if st.holdCount < 5 {
+		wait = time.Minute << st.holdCount
+	}
+	st.holdCount++
+	st.holdUntil = s.now().Add(wait)
+	changed := st.holdReason != reason
+	st.holdReason = reason
+	s.mu.Unlock()
+
+	if changed {
+		s.log.Error(fmt.Sprintf("SSL certificate for %s not requested, validation cannot succeed yet. Checking again on its own. %s", domain, reason))
+	}
+}
+
+// releaseHold clears the hold of a domain whose preflight passed.
+func (s *SSL) releaseHold(domain string) {
+	if s.liftHold(domain) {
+		s.log.Log("%s can be validated now, requesting its SSL certificate.", domain)
+	}
+}
+
+// liftHold makes the next run check the domain at once and reports whether it
+// was held. The error backoff stays: it protects the CA's rate limits.
+func (s *SSL) liftHold(domain string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.checked[domain]
+	if st == nil || st.holdReason == "" {
+		return false
+	}
+	st.holdCount, st.holdUntil, st.holdReason = 0, time.Time{}, ""
+	return true
 }
 
 // handleSSLError ports #handleSSLError: escalating retry backoff

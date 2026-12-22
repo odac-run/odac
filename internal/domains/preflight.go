@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,6 +43,57 @@ const (
 	reachYes                       // the probe value came back
 	reachNo                        // the validator is certain to fail too
 )
+
+// reachChecker is the preflight as SSL sees it; *preflight implements it.
+type reachChecker interface {
+	checkHTTP(ctx context.Context, names []string) verdict
+	checkDNS(ctx context.Context, names []string) verdict
+}
+
+// preflightEnabled limits the preflight to Let's Encrypt, production and
+// staging. A private CA (ODAC_ACME_URL) may validate names that exist only
+// inside its network, which public DNS would call unreachable.
+// ODAC_SSL_PREFLIGHT=off is the operator's way out if it is ever wrong.
+func preflightEnabled(directory string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("ODAC_SSL_PREFLIGHT"))) {
+	case "off", "false", "0", "no":
+		return false
+	}
+	u, err := url.Parse(directory)
+	return err == nil && strings.HasSuffix(strings.ToLower(u.Hostname()), ".letsencrypt.org")
+}
+
+// challengePlan picks the challenge types worth an order, in the order to try
+// them. None means every route is certain to fail, and held says why. Only
+// proof removes a type: an unknown result keeps it.
+func challengePlan(ctx context.Context, check reachChecker, names []string) (types []string, held string) {
+	if hasWildcard(names) { // HTTP-01 cannot validate a wildcard
+		if v := check.checkDNS(ctx, names); v.reach == reachNo {
+			return nil, "DNS-01: " + v.reason
+		}
+		return []string{"dns-01"}, ""
+	}
+
+	web := check.checkHTTP(ctx, names)
+	if web.reach == reachYes {
+		return []string{"http-01", "dns-01"}, ""
+	}
+	zone := check.checkDNS(ctx, names)
+	switch {
+	case web.reach == reachNo && zone.reach == reachNo:
+		return nil, "HTTP-01: " + web.reason + "; DNS-01: " + zone.reason
+	case web.reach == reachNo:
+		return []string{"dns-01"}, ""
+	case zone.reach == reachNo:
+		return []string{"http-01"}, ""
+	}
+	return []string{"http-01", "dns-01"}, ""
+}
+
+// hasWildcard reports whether any name is a wildcard.
+func hasWildcard(names []string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "*.") })
+}
 
 // verdict is a reachState with the operator-facing reason for anything but reachYes.
 type verdict struct {
@@ -403,8 +456,16 @@ func (p *preflight) fetch(ctx context.Context, name string, addr netip.Addr, tok
 
 // wrongAnswer is certain only when a stranger gave it. From this server's own
 // address it may be a router's admin page met on the way back in, which the
-// outside never sees.
+// outside never sees. While the server does not know its public address (early
+// after a start, or every lookup service failed) nobody can be told a stranger.
 func wrongAnswer(from netip.Addr, own map[netip.Addr]bool, reason string) verdict {
+	known := false
+	for addr := range own {
+		known = known || netutil.IsPublicAddr(addr)
+	}
+	if !known {
+		return verdict{reach: reachUnknown, reason: "the server does not know its own public address yet"}
+	}
 	if own[from] {
 		return verdict{reach: reachUnknown, reason: "the server cannot check its own address " + from.String()}
 	}
@@ -524,6 +585,8 @@ func (p *preflight) publicAddrs(ctx context.Context, name string, own map[netip.
 		}
 	}
 	if len(public) > 0 {
+		// DNS rotates its answers; a fixed order keeps the reason stable.
+		slices.SortFunc(public, netip.Addr.Compare)
 		return public[:min(len(public), preflightMaxAddrs)], verdict{}
 	}
 	if internal {

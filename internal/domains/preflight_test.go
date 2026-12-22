@@ -236,6 +236,11 @@ func TestPreflightHTTP(t *testing.T) {
 			fx.net.records[name+" A"] = []string{serverIP}
 			fx.net.serve(t, serverIP+":80", status(404))
 		}, reachUnknown, "its own address"},
+		{"own public address not detected yet", func(t *testing.T, fx *preflightFixture) {
+			fx.dns.primary, fx.dns.v4, fx.dns.v6 = "127.0.0.1", nil, nil
+			fx.net.records[name+" A"] = []string{strangerIP}
+			fx.net.serve(t, strangerIP+":80", status(404))
+		}, reachUnknown, "own public address"},
 		{"split horizon", func(t *testing.T, fx *preflightFixture) {
 			fx.net.records[name+" A"] = []string{"192.168.1.10"}
 		}, reachUnknown, "this network"},

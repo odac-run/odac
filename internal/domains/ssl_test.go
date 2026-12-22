@@ -59,6 +59,7 @@ func newSSLFixture(t *testing.T) *sslFixture {
 	t.Helper()
 	fx := &sslFixture{fixture: newFixture(t), orderer: &fakeOrderer{}}
 	fx.s = NewSSL(fx.cfg, fx.dns, fx.proxy, fx.mail)
+	fx.s.preflight = nil // the default probes the real internet
 	fx.s.newClient = func() (acmeOrderer, error) {
 		fx.clientMu.Lock()
 		fx.clientCalls++
