@@ -250,7 +250,7 @@ func (p *Proxy) DeleteACMEChallenge(token string) {
 }
 
 // SetACMEChallenge stores an HTTP-01 ACME challenge token for Let's Encrypt validation.
-// The token is served at /.well-known/acme-challenge/{token} on port 80.
+// The token is served at /.well-known/acme-challenge/{token} over HTTP and HTTPS.
 func (p *Proxy) SetACMEChallenge(token, keyAuthorization string) {
 	p.acmeMu.Lock()
 	p.acmeChallenges[token] = keyAuthorization
@@ -546,9 +546,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ACME HTTP-01 Challenge Intercept
-	// Serve challenge responses on plain HTTP BEFORE any redirect or host validation.
+	// Serve challenge responses BEFORE any redirect, host validation or client certificate check.
 	// Let's Encrypt validates domain ownership via GET http://{domain}/.well-known/acme-challenge/{token}
-	if r.TLS == nil && strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+	// and follows redirects. A CDN that upgrades visitors to HTTPS fetches the token from :443, so
+	// TLS requests are answered too. Only a token ODAC is serving right now matches.
+	if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
 		token := strings.TrimPrefix(r.URL.Path, "/.well-known/acme-challenge/")
 		if token != "" {
 			p.acmeMu.RLock()
@@ -556,6 +558,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.acmeMu.RUnlock()
 			if exists {
 				w.Header().Set("Content-Type", "text/plain")
+				w.Header().Set("Cache-Control", "no-store")
 				w.WriteHeader(http.StatusOK)
 				w.Write([]byte(keyAuth))
 				return
