@@ -30,6 +30,7 @@ type fakeDNS struct {
 	deletes []map[string]any
 	v4, v6  []dataplane.IPEntry
 	primary string
+	syncs   int
 }
 
 func (f *fakeDNS) Record(args ...map[string]any) {
@@ -46,6 +47,12 @@ func (f *fakeDNS) Delete(args ...map[string]any) {
 
 func (f *fakeDNS) IPInfo() ([]dataplane.IPEntry, []dataplane.IPEntry, string) {
 	return f.v4, f.v6, f.primary
+}
+
+func (f *fakeDNS) SyncConfig() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.syncs++
 }
 
 func (f *fakeDNS) recorded() []map[string]any {

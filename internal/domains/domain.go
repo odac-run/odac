@@ -45,13 +45,15 @@ import (
 
 var __ = lang.T
 
-// DNSService is what Domain/SSL borrow from the DNS service: record CRUD and
-// the detected address set (Node reads all three off Odac.server('DNS')).
+// DNSService is what Domain/SSL borrow from the DNS service: record CRUD, the
+// detected address set, and SyncConfig for a caller that must know its records
+// are being served before it goes on (Record and Delete push in the background).
 // *dataplane.DNS implements it.
 type DNSService interface {
 	Record(args ...map[string]any)
 	Delete(args ...map[string]any)
 	IPInfo() (ipv4, ipv6 []dataplane.IPEntry, primary string)
+	SyncConfig()
 }
 
 // ProxyService is the proxy surface: config sync after domain changes and
