@@ -97,6 +97,10 @@
         {
           "file": "01-renew-an-ssl-certificate.md",
           "title": "Renew an SSL Certificate"
+        },
+        {
+          "file": "02-how-certificates-are-issued.md",
+          "title": "How SSL Certificates Are Issued"
         }
       ]
     },

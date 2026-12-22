@@ -75,6 +75,8 @@ This script will:
 | `ODAC_DATA_DIR` | `/var/lib/odac` | Host directory holding the persistent data (compose only) |
 | `ODAC_HOST_ROOT` | — | Host path the container's `/app` maps to; required for git deploys (compose sets it from `ODAC_DATA_DIR`) |
 | `ODAC_ANALYTICS` | on | `off` turns HTTP analytics off on this server whatever ODAC Cloud says (see `docs/server/07-proxy/04-http-analytics.md`) |
+| `ODAC_SSL_PREFLIGHT` | on | `off` requests certificates without checking first that the domain can be validated (see `docs/server/04-ssl/02-how-certificates-are-issued.md`) |
+| `ODAC_SSL_RESOLVERS` | `1.1.1.1,8.8.8.8,9.9.9.9` | Public DNS resolvers that check asks, comma separated |
 | `ODAC_GPU_RUNTIME` | auto | Forces the reported GPU runtime (`nvidia`, `rocm`, `none`); only needed when the container cannot see the host's driver state |
 
 ## Volumes
