@@ -3,7 +3,7 @@ ODAC requests and renews Let's Encrypt certificates on its own. Let's Encrypt li
 
 ### When a Certificate Is Requested
 - A domain is added and has no certificate yet.
-- The current certificate expires within 30 days.
+- Two thirds of the current certificate's lifetime have passed. For a 90 day certificate that is 30 days before it expires.
 - The certificate does not cover a subdomain of the domain.
 - A subdomain is removed.
 - You run `odac ssl renew`.

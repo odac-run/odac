@@ -93,6 +93,12 @@ func (fx *sslFixture) clients() int {
 // check will read it, and returns its path.
 func writeCert(t *testing.T, dir, name string, dnsNames []string) string {
 	t.Helper()
+	now := time.Now()
+	return writeCertFor(t, dir, name, dnsNames, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+}
+
+func writeCertFor(t *testing.T, dir, name string, dnsNames []string, from, until time.Time) string {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +106,8 @@ func writeCert(t *testing.T, dir, name string, dnsNames []string) string {
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: dnsNames[0]},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(90 * 24 * time.Hour),
+		NotBefore:    from,
+		NotAfter:     until,
 		DNSNames:     dnsNames,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)

@@ -113,6 +113,8 @@ const (
 	// name it covers. Renewal starts weeks earlier, so an outage has time to pass
 	// before it costs mail clients or visitors a working name.
 	keepNames = 7 * 24 * time.Hour
+	// certLifetime stands in for the lifetime of a certificate that cannot be read.
+	certLifetime = 90 * 24 * time.Hour
 )
 
 // orderBackoff follows a failed order, the last step repeating: at most two in
@@ -267,8 +269,8 @@ func (s *SSL) spawn(fn func()) {
 }
 
 // Check runs on the system's 1s tick, porting check(): ensure the
-// self-signed bootstrap cert, then renew any domain cert that is expired
-// (or expires within 30 days) and re-verify SAN coverage every 5 minutes.
+// self-signed bootstrap cert, then renew any domain cert that is expired or
+// past two thirds of its life and re-verify SAN coverage every 5 minutes.
 // The scan itself runs detached — Node's tick never awaits check() — with
 // the checking flag claimed synchronously so overlapping ticks skip.
 func (s *SSL) Check() {
@@ -337,13 +339,13 @@ func (s *SSL) scan() {
 			continue
 		}
 
-		// Expiry: renew when missing or inside the 30-day window.
-		if !hasSSL || float64(s.now().UnixMilli())+1000*60*60*24*30 > expiry {
+		if !hasSSL || float64(s.now().UnixMilli()) > expiry {
 			s.ssl(domain)
 			continue
 		}
 
-		// SAN mismatch (missing subdomains) — every 5 minutes per domain.
+		// The rest reads the certificate file, so every 5 minutes per domain:
+		// its age, then a SAN mismatch (missing subdomains).
 		s.mu.Lock()
 		st := s.stateLocked(domain)
 		due := st.lastSanCheck.Add(5 * time.Minute).Before(s.now())
@@ -354,6 +356,10 @@ func (s *SSL) scan() {
 		if !due {
 			continue
 		}
+		if s.renewalDue(domain, expiry) {
+			s.ssl(domain)
+			continue
+		}
 		switch missing, onlyOptional := s.checkSanMismatch(domain); {
 		case missing && onlyOptional && s.preflight != nil:
 			s.extend(domain)
@@ -362,6 +368,25 @@ func (s *SSL) scan() {
 			s.ssl(domain)
 		}
 	}
+}
+
+// renewAt is when a certificate is due for renewal: after two thirds of its
+// life, as Let's Encrypt recommends. A fixed number of days would renew too late
+// or far too often as its certificates get shorter (90 days, 64 from February
+// 2027, 45 from February 2028).
+func renewAt(cert *x509.Certificate) time.Time {
+	return cert.NotBefore.Add(cert.NotAfter.Sub(cert.NotBefore) / 3 * 2)
+}
+
+// renewalDue asks the certificate itself, because earlier versions recorded an
+// expiry of 90 days whatever they were given. Only an unreadable file falls back
+// to that record.
+func (s *SSL) renewalDue(domain string, expiry float64) bool {
+	cert, _, err := s.savedCert(domain)
+	if err != nil {
+		return s.now().Add(certLifetime / 3).After(time.UnixMilli(int64(expiry)))
+	}
+	return !s.now().Before(renewAt(cert))
 }
 
 // extend checks now and then whether the optional names a certificate goes
@@ -400,12 +425,17 @@ func (s *SSL) savedCert(domain string) (cert *x509.Certificate, missing bool, er
 	if err != nil {
 		return nil, true, err
 	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return nil, false, errNoPEM
-	}
-	cert, err = x509.ParseCertificate(block.Bytes)
+	cert, err = parseLeaf(raw)
 	return cert, false, err
+}
+
+// parseLeaf reads the first certificate of a PEM chain, the domain's own.
+func parseLeaf(chain []byte) (*x509.Certificate, error) {
+	block, _ := pem.Decode(chain)
+	if block == nil {
+		return nil, errNoPEM
+	}
+	return x509.ParseCertificate(block.Bytes)
 }
 
 // subdomains copies the record's subdomain list.
@@ -867,7 +897,7 @@ func (s *SSL) self() {
 }
 
 // saveCertificate ports #saveCertificate: write the key/cert pair, update
-// the domain record (90-day expiry window), clear the mail TLS cache and
+// the domain record (with its real expiry), clear the mail TLS cache and
 // sync the proxy so it reloads certificates. A failed write is an error, so it
 // backs off: the next scan would otherwise order the same certificate again,
 // and Let's Encrypt issues only five of those a week.
@@ -882,6 +912,13 @@ func (s *SSL) saveCertificate(domain, keyPEM, certPEM string) error {
 	}
 	if err := os.WriteFile(crtFile, []byte(certPEM), 0o644); err != nil {
 		return fmt.Errorf("certificate not saved: %w", err)
+	}
+
+	expiry := s.now().Add(certLifetime)
+	if leaf, err := parseLeaf([]byte(certPEM)); err == nil {
+		expiry = leaf.NotAfter
+	} else {
+		s.log.Error("Failed to read the expiry of the new certificate for %s: %s", domain, err.Error())
 	}
 
 	s.mu.Lock()
@@ -905,7 +942,7 @@ func (s *SSL) saveCertificate(domain, keyPEM, certPEM string) error {
 		cert["ssl"] = map[string]any{
 			"key":    keyFile,
 			"cert":   crtFile,
-			"expiry": float64(s.now().UnixMilli() + 1000*60*60*24*30*3),
+			"expiry": float64(expiry.UnixMilli()),
 		}
 		s.cfg.Touch("domains")
 		saved = true

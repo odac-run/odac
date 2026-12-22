@@ -206,7 +206,9 @@ func TestOptionalNameJoinsOnceItWorks(t *testing.T) {
 // an outage, and does not cost the certificate either.
 func TestOptionalNameIsKeptUntilTheEndIsNear(t *testing.T) {
 	names := []string{"example.com", "www.example.com", "mail.example.com"}
-	fx := optionalFixture(t, 20*day, names, "www", "mail")
+	fx := optionalFixture(t, 90*day, names, "www", "mail")
+	issued := fx.clock
+	fx.clock = issued.Add(65 * day) // past two thirds
 	fx.reach.setName("mail.example.com", vNo, vNo)
 
 	fx.scanTick()
@@ -216,17 +218,18 @@ func TestOptionalNameIsKeptUntilTheEndIsNear(t *testing.T) {
 	}
 
 	t.Run("it comes back", func(t *testing.T) {
-		fx := optionalFixture(t, 20*day, names, "www", "mail")
+		fx := optionalFixture(t, 90*day, names, "www", "mail")
+		fx.clock = fx.clock.Add(65 * day)
 		fx.reach.setName("mail.example.com", vNo, vNo)
 		fx.scanTick()
 		fx.reach.setName("mail.example.com", vYes, vNo)
-		fx.clock = fx.clock.Add(2 * time.Minute)
+		fx.clock = fx.clock.Add(6 * time.Minute)
 		fx.scanTick()
 		fx.ordered(t, names...)
 	})
 
 	// writeCert's certificates end after 90 days.
-	fx.clock = fx.clock.Add(83*day - time.Hour)
+	fx.clock = issued.Add(83*day - time.Hour)
 	fx.scanTick()
 	fx.ordered(t)
 	fx.clock = fx.clock.Add(2 * time.Hour)
