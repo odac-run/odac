@@ -46,7 +46,9 @@ type tunnelConn struct {
 	port   int    // Resolved backend port
 	token  string
 	key    string
-	stopCh chan struct{}
+	// offline answers every request with the unavailable page: the app has no backend.
+	offline bool
+	stopCh  chan struct{}
 
 	// capture records the tunnel's requests; nil records nothing.
 	capture *analytics.Capture
@@ -128,7 +130,8 @@ func (tm *TunnelManager) UpdateConfig(tunnels []config.Tunnel) {
 	for domain, t := range incoming {
 		if existing, ok := tm.conns[domain]; ok {
 			// Token or backend changed — reconnect
-			if existing.token != t.Token || existing.host != t.Host || existing.port != t.Port || existing.key != t.Key {
+			if existing.token != t.Token || existing.host != t.Host || existing.port != t.Port ||
+				existing.key != t.Key || existing.offline != t.Offline {
 				log.Printf("[Tunnel] Config changed, reconnecting: %s", domain)
 				tm.closeTunnel(existing)
 				delete(tm.conns, domain)
@@ -143,6 +146,7 @@ func (tm *TunnelManager) UpdateConfig(tunnels []config.Tunnel) {
 			port:    t.Port,
 			token:   t.Token,
 			key:     t.Key,
+			offline: t.Offline,
 			stopCh:  make(chan struct{}),
 			capture: tm.capture,
 		}
@@ -254,7 +258,13 @@ func (tm *TunnelManager) connect(tc *tunnelConn) error {
 // serveTunnel answers the Cloud's streams as HTTP until the session ends. Each
 // stream is one keep-alive connection.
 func serveTunnel(tc *tunnelConn, session net.Listener) {
-	handler, transport := newTunnelProxy(tc)
+	forward, transport := newTunnelProxy(tc)
+	var handler http.Handler = forward
+	if tc.offline {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			errorpage.Write(w, r, errorpage.Unavailable, errorpage.Options{})
+		})
+	}
 	srv := &http.Server{
 		Handler:           tc.capture.WrapTunnel(tc.domain, handler),
 		ReadHeaderTimeout: 30 * time.Second,

@@ -471,12 +471,16 @@ type fakeProxy struct {
 	mu     sync.Mutex
 	syncs  int
 	purges []any
+	onSync func() // what a real sync would read from the config
 }
 
 func (f *fakeProxy) SyncConfig() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.syncs++
+	if f.onSync != nil {
+		f.onSync()
+	}
 }
 
 func (f *fakeProxy) PurgeCacheForApp(appID any) {

@@ -546,6 +546,7 @@ func (m *Manager) runScriptLocal(id any) error {
 		}
 		m.mu.Unlock()
 		m.set(id, map[string]any{"status": "stopped", "pid": nil, "active": false})
+		m.proxySync() // its port is free for anything else on the host now
 		m.requestStatePush()
 	}()
 

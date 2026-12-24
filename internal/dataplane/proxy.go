@@ -602,28 +602,27 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 			continue
 		}
 		backend, why := p.resolveBackend(app, ips)
-		if backend == nil {
-			p.log.Log("Proxy: Skipping domain %s, app %s: %s", name, app["name"], why)
-			continue
-		}
-
-		target := "Host Network"
-		if backend.internal {
-			target = "Container Network"
-		}
-		p.log.Log("Proxy: Routing domain [%s] -> App [%s] via %s (%s:%d)", name, app["name"], target, backend.host, backend.port)
-
 		entry := map[string]any{
-			"domain":      name,
-			"port":        backend.port,
-			"subdomain":   orList(record["subdomain"]),
-			"cert":        orMap(record["cert"]),
-			"containerIP": backend.host,
+			"domain":    name,
+			"subdomain": orList(record["subdomain"]),
+			"cert":      orMap(record["cert"]),
 		}
-		if backend.internal {
-			entry["container"] = backend.host
-			if sock := sockets[containerTarget(app)]; sock != "" {
-				entry["socket"] = sock
+		if backend == nil {
+			p.log.Log("Proxy: Domain [%s] -> App [%s] is offline: %s", name, app["name"], why)
+			markOffline(entry)
+		} else {
+			target := "Host Network"
+			if backend.internal {
+				target = "Container Network"
+			}
+			p.log.Log("Proxy: Routing domain [%s] -> App [%s] via %s (%s:%d)", name, app["name"], target, backend.host, backend.port)
+			entry["port"] = backend.port
+			entry["containerIP"] = backend.host
+			if backend.internal {
+				entry["container"] = backend.host
+				if sock := sockets[containerTarget(app)]; sock != "" {
+					entry["socket"] = sock
+				}
 			}
 		}
 		appKey := mtls.AppKey(authKey, mtls.AppIdentity(app))
@@ -654,12 +653,12 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 			continue
 		}
 		backend, why := p.resolveBackend(app, ips)
+		entry := map[string]any{"domain": tn.Domain, "token": tn.Token}
 		if backend == nil {
-			p.log.Log(fmt.Sprintf("Tunnel: Skipping %s, app %s: %s", tn.Domain, tn.Container, why))
-			continue
-		}
-		entry := map[string]any{
-			"domain": tn.Domain, "host": backend.host, "port": backend.port, "token": tn.Token,
+			p.log.Log(fmt.Sprintf("Tunnel: %s is offline, app %s: %s", tn.Domain, tn.Container, why))
+			markOffline(entry)
+		} else {
+			entry["host"], entry["port"] = backend.host, backend.port
 		}
 		if authKey != "" {
 			entry["key"] = mtls.AppKey(authKey, mtls.AppIdentity(app))
@@ -715,6 +714,14 @@ type backendInfo struct {
 	internal bool
 }
 
+// markOffline turns a domain or tunnel entry into one without a backend. Port 0
+// and no address are for a proxy that predates the field: nothing can listen on
+// port 0, so it fails to connect where a real port would reach loopback.
+func markOffline(entry map[string]any) {
+	entry["offline"] = true
+	entry["port"] = 0
+}
+
 // backendPort is the port half of #resolveAppBackend (dev 5a23c38/db7cdb2
 // semantics): Ports.primary picks the first proxy-routed entry (missing host
 // or the 'proxy' sentinel), else ports[0]; a published primary routes to its
@@ -750,18 +757,28 @@ func containerTarget(app map[string]any) string {
 	return str(target)
 }
 
-// resolveBackend ports #resolveAppBackend: no port → nil, domain skipped.
-// Container-network backends take the address resolveContainerIPs found,
-// falling back to the cached app.ip; with neither the domain is skipped
-// too, since the loopback default would hand public traffic to whatever the
-// host runs on that port.
+// resolveBackend finds where an app's traffic goes, or nil and the reason when
+// it has no backend and its domains go out offline. Never guess an address
+// here: loopback, or one the app no longer holds, hands its public traffic to
+// whatever answers there.
+//
+// An address Docker just reported wins over the record, since a container that
+// has one is running. The cached app.ip only covers a Docker that did not
+// answer or a container between two starts, so it is refused for a stopped app
+// (the engine gives a freed address to the next container) and when another
+// container is seen holding it.
 func (p *Proxy) resolveBackend(app map[string]any, ips map[string]string) (*backendInfo, string) {
 	port, internal := backendPort(app)
 	if port == 0 {
 		return nil, "no port found"
 	}
 
-	if internal && netmode.IsHost(app["networkMode"]) {
+	stopped := app["active"] == false // absent on records from before the flag
+	hostMode := internal && netmode.IsHost(app["networkMode"])
+	if stopped && (!internal || hostMode) {
+		return nil, "app is stopped"
+	}
+	if hostMode {
 		// A host-namespace app has no container IP to inspect: it binds the
 		// port on the host, and ODAC shares that namespace, so the container
 		// port is already reachable on loopback.
@@ -770,20 +787,33 @@ func (p *Proxy) resolveBackend(app map[string]any, ips map[string]string) (*back
 
 	host := "127.0.0.1"
 	if internal {
-		if resolved := ips[containerTarget(app)]; resolved != "" {
+		target := containerTarget(app)
+		if resolved := ips[target]; resolved != "" {
 			// Cache like Node (app.ip = containerIP): the live config map is
 			// mutated without marking the module dirty — it persists whenever
 			// the app module is next saved for another reason.
 			app["ip"] = resolved
 			host = resolved
-		} else if truthy(app["ip"]) {
-			host = str(app["ip"])
-		} else {
+		} else if stopped {
+			return nil, "app is stopped"
+		} else if !truthy(app["ip"]) {
 			return nil, "no container address known"
+		} else if host = str(app["ip"]); heldByAnother(ips, target, host) {
+			return nil, "its last address belongs to another container"
 		}
 	}
 
 	return &backendInfo{host: host, port: port, internal: internal}, ""
+}
+
+// heldByAnother reports whether Docker gave ip to a container other than target.
+func heldByAnother(ips map[string]string, target, ip string) bool {
+	for name, addr := range ips {
+		if addr == ip && name != target {
+			return true
+		}
+	}
+	return false
 }
 
 // findApp ports apps.find(a => a.name === record.appId || a.id === record.appId).

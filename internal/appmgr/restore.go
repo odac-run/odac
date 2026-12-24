@@ -128,6 +128,7 @@ func (h *AppHold) Stop() {
 	if stream != nil {
 		stream.end()
 	}
+	m.proxySync()
 }
 
 // Release ends the hold. With active the app runs afterwards (it is
@@ -145,6 +146,8 @@ func (h *AppHold) Release(active bool) error {
 	}
 	h.m.set(h.id, map[string]any{"active": true})
 	if h.m.isAppRunning(h.id) {
+		// Started while it was held, so the proxy last saw it inactive.
+		h.m.proxySync()
 		return nil
 	}
 	err := h.m.runHeld(h.id, nil)
@@ -175,6 +178,10 @@ func (m *Manager) SetAppActive(name string, active bool) bool {
 			ok = true
 		}
 	})
+	if ok {
+		// The pulse syncs only for an app it has to start.
+		m.proxySync()
+	}
 	return ok
 }
 

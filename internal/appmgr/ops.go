@@ -74,6 +74,10 @@ func (m *Manager) Stop(id any) *api.Result {
 		stream.end()
 	}
 
+	// The engine may give the freed address to the next container, so the
+	// proxy must stop using it now, not at the next start.
+	m.proxySync()
+
 	return res(true, __("App %s stopped.", name))
 }
 

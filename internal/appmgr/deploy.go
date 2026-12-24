@@ -139,7 +139,9 @@ func (m *Manager) performBlueGreenDeploy(id any, greenName string, options deplo
 	m.cfg.Mutate(func() {
 		if app := m.getLocked(id); app != nil {
 			app["ip"] = greenIP
-			m.setLocked(id, map[string]any{"status": "running", "activeContainerId": greenName})
+			// A deploy starts a stopped app too. Left inactive, the pulse would not
+			// watch it and the proxy would take it for stopped.
+			m.setLocked(id, map[string]any{"status": "running", "active": true, "activeContainerId": greenName})
 		}
 	})
 

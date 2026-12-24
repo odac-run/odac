@@ -641,6 +641,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Before the caches and early hints: a stopped app must not look half alive.
+	if website.Offline {
+		p.setEdgeHeaders(w.Header(), r)
+		errorpage.Write(w, r, errorpage.Unavailable, errorpage.Options{})
+		return
+	}
+
 	// Compression negotiation
 	acceptEncoding := r.Header.Get("Accept-Encoding")
 	var encoding string
@@ -1282,7 +1289,7 @@ func (p *Proxy) revalidateCache(host string, originalReq *http.Request, entry *c
 	website, exists := p.resolveDomain(host)
 	p.mu.RUnlock()
 
-	if !exists {
+	if !exists || website.Offline {
 		return
 	}
 
@@ -1388,7 +1395,7 @@ func (p *Proxy) revalidatePageCache(host string, originalReq *http.Request, entr
 	website, exists := p.resolveDomain(host)
 	p.mu.RUnlock()
 
-	if !exists {
+	if !exists || website.Offline {
 		return
 	}
 

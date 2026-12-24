@@ -85,6 +85,9 @@ type Tunnel struct {
 	Port   int    `json:"port"`
 	Token  string `json:"token"`
 
+	// Offline marks an app with no backend to forward to, as Website.Offline does.
+	Offline bool `json:"offline,omitempty"`
+
 	// Key signs the connection headers the agent forwards, as Website.Key does.
 	Key string `json:"key,omitempty"`
 
@@ -103,6 +106,13 @@ type Website struct {
 	Subdomains  []string `json:"subdomain"`
 	Cert        Cert     `json:"cert"`
 	TunnelID    string   `json:"tunnelId,omitempty"` // Non-empty if site is served via remote tunnel
+
+	// Offline marks a record whose app has no backend right now: it is stopped, or its
+	// address is unknown. The record still routes (certificate, redirect, client
+	// certificates) but is answered with the unavailable page. It comes without an
+	// address and with port 0, so a proxy that does not know the field fails to
+	// connect instead of reaching whatever runs on loopback.
+	Offline bool `json:"offline,omitempty"`
 
 	MTLS *WebsiteMTLS `json:"mtls,omitempty"`
 

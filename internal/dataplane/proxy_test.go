@@ -74,6 +74,10 @@ func TestProxyPayloadAssembly(t *testing.T) {
 			"domain": "port.test", "port": float64(4000), "containerIP": "127.0.0.1",
 			"subdomain": []any{}, "cert": map[string]any{},
 		},
+		"noport.test": { // the app exists, so its domain is known
+			"domain": "noport.test", "port": float64(0), "offline": true,
+			"subdomain": []any{}, "cert": map[string]any{},
+		},
 		"http.test": { // resolver fails → cached app.ip fallback
 			"domain": "http.test", "port": float64(5000), "containerIP": "172.17.0.9", "container": "172.17.0.9",
 			"subdomain": []any{}, "cert": map[string]any{},
@@ -598,12 +602,16 @@ func TestProxyPortsSentinelResolution(t *testing.T) {
 			"domain": "mixed.test", "port": float64(3000), "containerIP": "10.5.0.8", "container": "10.5.0.8",
 			"subdomain": []any{}, "cert": map[string]any{},
 		},
+		"noport.test": { // proxy entry without a container port
+			"domain": "noport.test", "port": float64(0), "offline": true,
+			"subdomain": []any{}, "cert": map[string]any{},
+		},
 		"published.test": { // published primary → host port, host network
 			"domain": "published.test", "port": float64(9090), "containerIP": "127.0.0.1",
 			"subdomain": []any{}, "cert": map[string]any{},
 		},
 	}
-	if len(domains) != len(want) { // proxynoport: proxy entry without container → skipped
+	if len(domains) != len(want) {
 		t.Errorf("payload has %d domains (%v), want %d", len(domains), keys(domains), len(want))
 	}
 	for name, wantEntry := range want {
@@ -767,7 +775,7 @@ func TestProxyDeleteACMEChallenge(t *testing.T) {
 	p.DeleteACMEChallenge("tok-2")
 }
 
-func TestProxySkipsContainerAppWithNoAddress(t *testing.T) {
+func TestContainerAppWithNoAddressIsOffline(t *testing.T) {
 	cs := newControlServer(t)
 	resolver := &fakeResolver{ips: map[string]string{}}
 	resolver.available.Store(true)
@@ -779,7 +787,11 @@ func TestProxySkipsContainerAppWithNoAddress(t *testing.T) {
 
 	p.SyncConfig()
 	domains, _ := cs.nextConfig(t)["domains"].(map[string]any)
-	if entry, ok := domains["api.test"]; ok {
-		t.Fatalf("a container app with no address was routed: %v", entry)
+	want := map[string]any{
+		"domain": "api.test", "offline": true, "port": float64(0),
+		"subdomain": []any{}, "cert": map[string]any{},
+	}
+	if !reflect.DeepEqual(domains["api.test"], want) {
+		t.Fatalf("api.test = %#v, want %#v", domains["api.test"], want)
 	}
 }
