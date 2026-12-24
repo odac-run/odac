@@ -668,6 +668,7 @@ func newFixture(t *testing.T, apps any) *fixture {
 		defer fx.probeMu.Unlock()
 		return fx.httpPorts[port]
 	}
+	fx.m.portOpen = func(string, int, time.Duration) bool { return false }
 	fx.m.Init()
 	return fx
 }

@@ -1,9 +1,11 @@
 package appmgr
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"odac/internal/netmode"
@@ -35,6 +37,58 @@ func (m *Manager) containerAddr(id any, containerName string) string {
 	}
 	ip, _ := m.deps.Docker.GetIP(containerName)
 	return ip
+}
+
+// listeningPorts returns the ports the app's container listens on. The engine
+// reads them with the container's own shell, and an image built from scratch
+// has none. For those, the ports the app could be on (the mapped one and what
+// its image declares) count when they accept a connection.
+func (m *Manager) listeningPorts(id any, containerName string) []int {
+	if listening := m.deps.Docker.GetListeningPorts(containerName); len(listening) > 0 {
+		return listening
+	}
+	// On the host's loopback an open port may be another program's.
+	if m.hostNetworked(id) {
+		return nil
+	}
+	ip := m.containerAddr(id, containerName)
+	if ip == "" {
+		return nil
+	}
+
+	var candidates []int
+	var image string
+	m.cfg.View(func() {
+		app := m.getLocked(id)
+		if app == nil {
+			return
+		}
+		image, _ = app["image"].(string)
+		portList, _ := app["ports"].([]any)
+		if primary := ports.Primary(portList); primary != nil {
+			if c, _ := jsNumber(primary["container"]); c > 0 {
+				candidates = append(candidates, int(c))
+			}
+		}
+	})
+	if image != "" {
+		for _, p := range m.deps.Docker.GetImageExposedPorts(image) {
+			if !containsInt(candidates, p) {
+				candidates = append(candidates, p)
+			}
+		}
+	}
+	return probePorts(candidates, func(port int) bool { return m.portOpen(ip, port, m.probeTimeout) })
+}
+
+// realPortOpen is the default portOpen: whether ip:port accepts a connection.
+func realPortOpen(ip string, port int, timeout time.Duration) bool {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), timeout)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
 }
 
 // wellKnownHTTP is the multi-response preference order (#detectHttpPort).
@@ -75,7 +129,7 @@ func (m *Manager) pollForPort(id any, containerName string, expectedPort int) {
 			return
 		}
 
-		listening := m.deps.Docker.GetListeningPorts(containerName)
+		listening := m.listeningPorts(id, containerName)
 		if len(listening) == 0 {
 			continue
 		}
@@ -220,28 +274,31 @@ func probeCandidates(list []int) []int {
 	return out
 }
 
-// detectHTTPPort ports #detectHttpPort: parallel HEAD probes. 0 = none found.
-func (m *Manager) detectHTTPPort(ip string, portList []int) int {
+// probePorts asks probe about the ports in parallel and returns those it
+// confirmed, in the order given.
+func probePorts(portList []int, probe func(port int) bool) []int {
 	portList = probeCandidates(portList)
 	results := make([]bool, len(portList))
-	done := make(chan int, len(portList))
-
+	var wg sync.WaitGroup
 	for i, port := range portList {
-		go func(i, port int) {
-			results[i] = m.httpProbe(ip, port, m.probeTimeout, http.MethodHead)
-			done <- i
-		}(i, port)
+		wg.Go(func() { results[i] = probe(port) })
 	}
-	for range portList {
-		<-done
-	}
+	wg.Wait()
 
-	var httpPorts []int
+	var confirmed []int
 	for i, ok := range results {
 		if ok {
-			httpPorts = append(httpPorts, portList[i])
+			confirmed = append(confirmed, portList[i])
 		}
 	}
+	return confirmed
+}
+
+// detectHTTPPort ports #detectHttpPort: parallel HEAD probes. 0 = none found.
+func (m *Manager) detectHTTPPort(ip string, portList []int) int {
+	httpPorts := probePorts(portList, func(port int) bool {
+		return m.httpProbe(ip, port, m.probeTimeout, http.MethodHead)
+	})
 	if len(httpPorts) == 0 {
 		return 0
 	}
@@ -282,7 +339,7 @@ func (m *Manager) scanAndSaveHTTPStatus(id any) error {
 	if m.deps.Docker.Available() && !hasPid {
 		var listening []int
 		for attempts := 0; attempts < 120; attempts++ {
-			listening = m.deps.Docker.GetListeningPorts(target)
+			listening = m.listeningPorts(id, target)
 			if len(listening) > 0 {
 				break
 			}
@@ -300,7 +357,7 @@ func (m *Manager) scanAndSaveHTTPStatus(id any) error {
 				// each attempt so newly opened ports join the probe set.
 				httpPort := 0
 				for probeAttempts := 0; probeAttempts < 30; probeAttempts++ {
-					current := m.deps.Docker.GetListeningPorts(target)
+					current := m.listeningPorts(id, target)
 					if len(current) == 0 {
 						current = listening
 					}

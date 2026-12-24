@@ -214,7 +214,9 @@ type Manager struct {
 	// time.Sleep. deploySwitchDelay is Deploy.js's NODE_ENV!=='test' 5s.
 	// httpProbe answers whether ip:port speaks HTTP (jest mocked the http
 	// module the same way).
-	httpProbe         func(ip string, port int, timeout time.Duration, method string) bool
+	httpProbe func(ip string, port int, timeout time.Duration, method string) bool
+	// portOpen answers whether ip:port accepts a TCP connection.
+	portOpen          func(ip string, port int, timeout time.Duration) bool
 	sleep             func(time.Duration)
 	pollInterval      time.Duration // #pollForPort retry (1s)
 	scanPortInterval  time.Duration // #scanAndSaveHttpStatus port wait (500ms)
@@ -279,6 +281,7 @@ func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
 		runtimeTried: map[float64]bool{},
 
 		httpProbe:         realHTTPProbe,
+		portOpen:          realPortOpen,
 		sleep:             time.Sleep,
 		pollInterval:      time.Second,
 		scanPortInterval:  500 * time.Millisecond,

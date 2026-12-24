@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"odac/internal/api"
-	"odac/internal/applog"
 	"odac/internal/diskspace"
 	"odac/internal/docker"
 	"odac/internal/imageref"
@@ -152,11 +151,14 @@ func (m *Manager) createFromImage(caller api.Caller, cfg map[string]any) *api.Re
 		logCtrl.Finalize(false)
 		return res(false, __("App %s is already being processed.", name))
 	}
+	// Held until a failed install's record is gone: in between, a listing
+	// would report the app as stopped.
+	defer m.unlockProcessing(idNum)
 	m.reportHeld(idNum)
 	m.hubTrigger("app.list")
 
 	m.clog.Log("createFromImage: Installing %s from %s", name, image)
-	err = m.startCreatedImageApp(idNum, logCtrl)
+	err = m.runHeld(idNum, logCtrl)
 	if m.appDeleted(idNum) {
 		// The delete owns the clean-up, and the name may be taken again.
 		logCtrl.Finalize(false)
@@ -190,12 +192,6 @@ func (m *Manager) createFromImage(caller api.Caller, cfg map[string]any) *api.Re
 	logCtrl.Finalize(false)
 	m.hubTrigger("app.list")
 	return installFailure(err)
-}
-
-// startCreatedImageApp is startCreatedBuiltApp for an image app.
-func (m *Manager) startCreatedImageApp(id float64, logCtrl *applog.BuildControl) error {
-	defer m.unlockProcessing(id)
-	return m.runHeld(id, logCtrl)
 }
 
 // prepareUnvettedImage makes the image of an app installed by name ready to
