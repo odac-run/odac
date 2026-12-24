@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log"
 	"math/rand/v2"
@@ -16,6 +18,7 @@ import (
 
 	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
+	"odac/internal/proxy/errorpage"
 	"odac/internal/proxysig"
 )
 
@@ -290,8 +293,11 @@ func newTunnelProxy(tc *tunnelConn) (*httputil.ReverseProxy, *http.Transport) {
 		BufferPool:    bufferPool{},
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(err, context.Canceled) {
+				return // the visitor is gone
+			}
 			debugLog("[Tunnel] Backend %s for %s: %v", target, tc.domain, err)
-			w.WriteHeader(http.StatusBadGateway)
+			errorpage.Write(w, r, upstreamFailure(err), errorpage.Options{RequestID: r.Header.Get("X-Request-ID")})
 		},
 	}, transport
 }

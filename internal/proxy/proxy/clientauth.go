@@ -22,6 +22,7 @@ import (
 	"odac/internal/mtls"
 	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
+	"odac/internal/proxy/errorpage"
 )
 
 // maxCertVerdicts bounds each generation of the verdict cache: in optional mode
@@ -776,7 +777,12 @@ func (p *Proxy) gateClientAuth(w http.ResponseWriter, r *http.Request, host stri
 	if deny != 0 {
 		debugLog("[mTLS] Denied %s with %d (status: %s)", host, deny, state.verify)
 		p.setEdgeHeaders(w.Header(), r)
-		http.Error(w, http.StatusText(deny), deny)
+		if deny == http.StatusForbidden {
+			errorpage.Write(w, r, errorpage.CertificateRequired, errorpage.Options{})
+		} else {
+			// 421 and 425 are instructions to the browser, which retries on its own.
+			http.Error(w, http.StatusText(deny), deny)
+		}
 		return r, release, true
 	}
 

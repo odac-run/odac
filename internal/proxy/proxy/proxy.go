@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -30,6 +31,7 @@ import (
 	"odac/internal/netutil"
 	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
+	"odac/internal/proxy/errorpage"
 	"odac/internal/proxysig"
 )
 
@@ -500,19 +502,32 @@ func (p *Proxy) setEdgeHeaders(h http.Header, r *http.Request) {
 	}
 }
 
+// errorHandler answers a request the app could not. It must always write something: a
+// handler that returns silently is answered with an empty 200 by the server.
 func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	if err == context.Canceled {
-		return
-	}
-	// Ignore some errors like in Node.js
-	if strings.Contains(err.Error(), "connection reset by peer") {
-		return
+	if errors.Is(err, context.Canceled) {
+		return // the client is gone
 	}
 
-	log.Printf("Proxy error for %s: %v", r.Host, err)
+	id := r.Header.Get("X-Request-ID")
+	log.Printf("Proxy error for %s (request %s): %v", logSafe(r.Host), logSafe(id), err)
 	p.setEdgeHeaders(w.Header(), r)
-	w.WriteHeader(http.StatusBadGateway)
-	w.Write([]byte("Bad Gateway"))
+	errorpage.Write(w, r, upstreamFailure(err), errorpage.Options{RequestID: id})
+}
+
+// upstreamFailure tells an app that cannot be reached from one that is too slow and one
+// that broke the exchange. The dial is checked first because a dial can time out too,
+// and an app nobody can connect to is down rather than slow.
+func upstreamFailure(err error) errorpage.Kind {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return errorpage.Unavailable
+	}
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return errorpage.Timeout
+	}
+	return errorpage.BadGateway
 }
 
 // Tunnel returns the tunnel manager for lifecycle management.
@@ -580,8 +595,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Security: Strict Host Validation
 	// If the host is not in our configuration, drop the connection immediately (Status 444).
-	// This prevents IP-based scanners from fingerprinting the server.
+	// This prevents IP-based scanners from fingerprinting the server. The exception is a
+	// browser opening a real domain name: its owner pointed DNS here, and a closed
+	// connection would not tell them that no app is connected to it yet.
 	if !exists {
+		if netutil.IsHostname(host) && errorpage.AcceptsHTML(r) {
+			// No edge headers: HSTS would set a policy for a domain ODAC does not serve.
+			errorpage.Write(w, r, errorpage.UnknownDomain, errorpage.Options{})
+			return
+		}
 		debugLog("[SECURITY] Unknown host '%s' - rejecting request (anti-scan)", host)
 		dropConnection(w)
 		return

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"odac/internal/proxy/config"
+	"odac/internal/proxy/errorpage"
 )
 
 const (
@@ -270,7 +271,7 @@ func (f *Firewall) Check(next http.Handler) http.Handler {
 
 		if blacklist.contains(addr, ip) {
 			log.Printf("Blocked request from blacklisted IP: %s", ip)
-			http.Error(w, "Forbidden", http.StatusForbidden)
+			errorpage.Write(w, r, errorpage.Blocked, errorpage.Options{})
 			return
 		}
 
@@ -279,7 +280,9 @@ func (f *Firewall) Check(next http.Handler) http.Handler {
 				if count == rateLimit.Max+1 {
 					log.Printf("Rate limit exceeded for %s", key)
 				}
-				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+				errorpage.Write(w, r, errorpage.RateLimited, errorpage.Options{
+					RetryAfter: time.Duration(rateLimit.WindowMs) * time.Millisecond,
+				})
 				return
 			}
 		}
@@ -289,7 +292,7 @@ func (f *Firewall) Check(next http.Handler) http.Handler {
 			if f.wsCounts[key] >= maxWS {
 				f.mu.Unlock()
 				log.Printf("Blocked WebSocket from %s: Max concurrent connections (%d) reached", key, maxWS)
-				http.Error(w, "Too Many WebSocket Connections", http.StatusTooManyRequests)
+				errorpage.Write(w, r, errorpage.RateLimited, errorpage.Options{})
 				return
 			}
 			f.wsCounts[key]++
