@@ -334,6 +334,7 @@ func (d *DNS) runNSCheck(ctx context.Context, domain string) api.Result {
 	}
 
 	foreign, anyOK := evaluateDelegation(domain, hosts, deleg, ips)
+	foreign = d.withoutRetired(domain, foreign)
 	if anyOK && resolversServfail(ctx, ex, resolvers, domain) {
 		for i := range hosts {
 			if hosts[i].Status == nsStatusOK {
@@ -355,6 +356,27 @@ func (d *DNS) runNSCheck(ctx context.Context, domain string) api.Result {
 	}
 
 	return api.Res(true, "", d.formatCheckResult(domain, hosts, foreign, editable, ips))
+}
+
+// withoutRetired drops the zone's own former nameserver names. The registrar
+// lists them until its owner updates it, and they are not another provider's.
+func (d *DNS) withoutRetired(domain string, names []string) []string {
+	retired := map[string]bool{}
+	d.cfg.View(func() {
+		zones, _ := d.cfg.Get("dns").(map[string]any)
+		zone, _ := zones[domain].(map[string]any)
+		ns, _ := zoneNameservers(domain, zone, dnsconfig.IPConfig{})
+		for _, host := range ns.Retired {
+			retired[host.Label+"."+domain] = true
+		}
+	})
+	var out []string
+	for _, name := range names {
+		if !retired[name] {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func (d *DNS) formatCheckResult(domain string, hosts []nsHostCheck, foreign []string, editable bool, ips dnsconfig.IPConfig) map[string]any {

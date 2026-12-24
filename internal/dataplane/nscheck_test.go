@@ -398,6 +398,11 @@ func TestNSCheckReconcileRetiredAndMissingAuto(t *testing.T) {
 			m.Ns = []dns.RR{rrSOA("com")}
 			return m, nil
 		}
+		if parentMode == "old names" {
+			m.Ns = []dns.RR{rrNS("example.com", "ns1.example.com"), rrNS("example.com", "ns.other.net")}
+			m.Extra = []dns.RR{rrA("ns1.example.com", "203.0.113.1")}
+			return m, nil
+		}
 		m.Ns = []dns.RR{rrNS("example.com", "dns1.example.com"), rrNS("example.com", "dns2.example.com")}
 		m.Extra = []dns.RR{rrA("dns1.example.com", "203.0.113.2"), rrA("dns2.example.com", "203.0.113.1")}
 		return m, nil
@@ -440,6 +445,17 @@ func TestNSCheckReconcileRetiredAndMissingAuto(t *testing.T) {
 	addrs, _ := data["addresses"].([]any)
 	if len(addrs) != 2 {
 		t.Errorf("addresses = %v, want 2 including refreshed local IP", addrs)
+	}
+
+	// The registrar still lists an old name next to another provider's: only the latter is foreign.
+	d.invalidateNSCheckCache()
+	parentMode = "old names"
+	data = d.CheckNameservers("example.com").Data.(map[string]any)
+	if got := data["foreign"]; !reflect.DeepEqual(got, []string{"ns.other.net"}) {
+		t.Errorf("foreign = %v, want only ns.other.net", got)
+	}
+	if len(storedNS(t, d, "example.com").Retired) != 2 {
+		t.Errorf("retired cleared while the registrar lists an old name")
 	}
 
 	// Now registrar updates to dns1/dns2; invalidate cache and re-check -> retired hosts clear.
