@@ -582,6 +582,12 @@ func TestNSCheckBackgroundStaggered(t *testing.T) {
 	}
 	mu.Unlock()
 
+	bgIdle := func() bool {
+		d.nsMu.Lock()
+		defer d.nsMu.Unlock()
+		return !d.bgRunning
+	}
+
 	// Advance past initial delay: checks alpha.com only.
 	clockMu.Lock()
 	now = now.Add(2 * time.Minute)
@@ -589,8 +595,9 @@ func TestNSCheckBackgroundStaggered(t *testing.T) {
 	d.Check()
 	waitFor(t, func() bool {
 		mu.Lock()
-		defer mu.Unlock()
-		return len(checked) == 1
+		n := len(checked)
+		mu.Unlock()
+		return n == 1 && bgIdle()
 	})
 
 	// Advance past stagger gap: checks beta.com.
@@ -601,7 +608,7 @@ func TestNSCheckBackgroundStaggered(t *testing.T) {
 	waitFor(t, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(checked) == 2
+		return len(checked) == 2 && bgIdle()
 	})
 
 	// Both zones should have had their retired ns1/ns2 cleared.
