@@ -439,6 +439,15 @@ func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Update
 	apiSrv.Register("domain.list", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(domainSvc.List(a.At(0)))
 	})
+	apiSrv.Register("domain.errorpage.reset", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(domainSvc.ResetErrorPage(a.At(0)))
+	})
+	apiSrv.Register("domain.errorpage.set", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(domainSvc.SetErrorPage(a.At(0), a.At(1)))
+	})
+	apiSrv.Register("domain.errorpage.show", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(domainSvc.ShowErrorPage(a.At(0)))
+	})
 	apiSrv.Register("domain.mtls.set", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(mtlsSvc.Set(a.At(0), a.At(1), a.At(2)))
 	})

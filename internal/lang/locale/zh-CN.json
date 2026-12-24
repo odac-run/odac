@@ -76,5 +76,20 @@
   "Invalid subdomain name.": "无效的子域名。",
   "Subdomain %s1 deleted successfully from domain %s2.": "子域名 %s1 已成功从域名 %s2 中删除。",
   "%s is a domain.": "%s 是一个域名。",
-  "Enter the subdomain name (subdomain.example.com): ": "输入子域名 (subdomain.example.com): "
+  "Enter the subdomain name (subdomain.example.com): ": "输入子域名 (subdomain.example.com): ",
+  "Show your own HTML file when the app cannot answer or a visitor is refused. Styles, images and fonts must be inside the file": "当应用无法响应或访客被拒绝时显示您自己的 HTML 文件。样式、图片和字体必须包含在文件中",
+  "Print a domain's own error page": "输出域名自己的错误页面",
+  "Go back to the default error page": "恢复默认错误页面",
+  "Enter the HTML file: ": "输入 HTML 文件: ",
+  "Failed to read %s: %s": "无法读取 %s: %s",
+  "This error page cannot be used: %s.": "无法使用此错误页面: %s。",
+  "the page is empty": "页面为空",
+  "the page is not UTF-8 text": "页面不是 UTF-8 文本",
+  "the page is larger than 256 KB": "页面大于 256 KB",
+  "The error page of %s could not be saved: %s": "无法保存 %s 的错误页面: %s",
+  "%s now uses your error page.": "%s 现在使用您的错误页面。",
+  "%s uses the default error page.": "%s 使用默认错误页面。",
+  "%s uses its own error page.": "%s 使用自己的错误页面。",
+  "The error page of %s cannot be read, so visitors get the default one: %s": "无法读取 %s 的错误页面，访客将看到默认页面: %s",
+  "%s is a subdomain and uses the error page of %s.": "%s 是子域名，使用 %s 的错误页面。"
 }

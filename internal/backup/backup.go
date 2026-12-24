@@ -112,7 +112,7 @@ type Config struct {
 	// the repositories' caches under <base>/backup.
 	BaseDir string
 	// ServerDirs are ODAC's own state, read for a job that takes it; nil
-	// means config, cert, db and mail under BaseDir.
+	// means serverDirNames under BaseDir.
 	ServerDirs []string
 	// CacheBytes bounds each repository's cache; zero is the engine's
 	// default.
@@ -267,7 +267,7 @@ func New(cfg Config) (*Manager, error) {
 		cfg.Disk = hostDisk{}
 	}
 	if cfg.ServerDirs == nil {
-		for _, d := range []string{"config", "cert", "db", "mail"} {
+		for _, d := range serverDirNames {
 			cfg.ServerDirs = append(cfg.ServerDirs, filepath.Join(cfg.BaseDir, d))
 		}
 	}

@@ -114,6 +114,10 @@ type Website struct {
 	// connect instead of reaching whatever runs on loopback.
 	Offline bool `json:"offline,omitempty"`
 
+	// ErrorPage is the absolute path of the record's own error page, empty for the
+	// default one. The proxy reads it when the config arrives, never during a request.
+	ErrorPage string `json:"errorPage,omitempty"`
+
 	MTLS *WebsiteMTLS `json:"mtls,omitempty"`
 
 	// Socket is the app's unix socket under the proxy's backend socket root.

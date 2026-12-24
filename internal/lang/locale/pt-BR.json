@@ -76,5 +76,20 @@
   "Invalid subdomain name.": "Nome de subdomínio inválido.",
   "Subdomain %s1 deleted successfully from domain %s2.": "Subdomínio %s1 excluído com sucesso do domínio %s2.",
   "%s is a domain.": "%s é um domínio.",
-  "Enter the subdomain name (subdomain.example.com): ": "Digite o nome do subdomínio (subdomínio.exemplo.com): "
+  "Enter the subdomain name (subdomain.example.com): ": "Digite o nome do subdomínio (subdomínio.exemplo.com): ",
+  "Show your own HTML file when the app cannot answer or a visitor is refused. Styles, images and fonts must be inside the file": "Mostrar seu próprio arquivo HTML quando o aplicativo não pode responder ou um visitante é recusado. Estilos, imagens e fontes devem estar dentro do arquivo",
+  "Print a domain's own error page": "Exibir a página de erro própria de um domínio",
+  "Go back to the default error page": "Voltar à página de erro padrão",
+  "Enter the HTML file: ": "Digite o arquivo HTML: ",
+  "Failed to read %s: %s": "Falha ao ler %s: %s",
+  "This error page cannot be used: %s.": "Esta página de erro não pode ser usada: %s.",
+  "the page is empty": "a página está vazia",
+  "the page is not UTF-8 text": "a página não é texto UTF-8",
+  "the page is larger than 256 KB": "a página é maior que 256 KB",
+  "The error page of %s could not be saved: %s": "Não foi possível salvar a página de erro de %s: %s",
+  "%s now uses your error page.": "%s agora usa sua página de erro.",
+  "%s uses the default error page.": "%s usa a página de erro padrão.",
+  "%s uses its own error page.": "%s usa sua própria página de erro.",
+  "The error page of %s cannot be read, so visitors get the default one: %s": "A página de erro de %s não pode ser lida, os visitantes veem a padrão: %s",
+  "%s is a subdomain and uses the error page of %s.": "%s é um subdomínio e usa a página de erro de %s."
 }

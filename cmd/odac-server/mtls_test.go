@@ -66,7 +66,7 @@ func newMTLSServer(t *testing.T, grant any) *mtlsServer {
 	srv.Init()
 	mtlsSvc := domains.NewMTLS(cfg, nil)
 	t.Cleanup(mtlsSvc.Stop)
-	registerActions(srv, nil, nil, nil, nil, nil, nil, mtlsSvc, nil, nil)
+	registerActions(srv, nil, nil, nil, nil, nil, domains.NewDomain(cfg, nil, nil, nil, nil), mtlsSvc, nil, nil)
 	srv.Start()
 	t.Cleanup(srv.Stop)
 	deadline := time.Now().Add(5 * time.Second)
@@ -178,6 +178,26 @@ func TestAppTokenCannotChangePolicyWhateverItsGrant(t *testing.T) {
 		}
 		if r := s.call(t, s.root, "domain.mtls.set", "shop.test", "off"); !r.Result {
 			t.Fatalf("root set: %s", r.Message)
+		}
+	}
+}
+
+// An app must not write what visitors of another app's domain see, or read it.
+func TestAppTokenCannotTouchErrorPages(t *testing.T) {
+	for _, grant := range []any{true, []any{"*"}, []any{"domain.errorpage.set", "domain.errorpage.show", "domain.errorpage.reset"}} {
+		s := newMTLSServer(t, grant)
+		for _, action := range []string{"domain.errorpage.set", "domain.errorpage.show", "domain.errorpage.reset"} {
+			for _, domain := range []string{"edge.test", "shop.test"} {
+				if r := s.call(t, s.app, action, domain, "<h1>x</h1>"); r.Result || r.Message != "permission_denied" {
+					t.Errorf("%s on %s with grant %v = %+v", action, domain, grant, r)
+				}
+			}
+		}
+		if r := s.call(t, s.root, "domain.errorpage.set", "shop.test", "<h1>x</h1>"); !r.Result {
+			t.Fatalf("root set: %s", r.Message)
+		}
+		if r := s.call(t, s.root, "domain.errorpage.show", "shop.test"); !r.Result || !strings.Contains(string(r.Data), "h1") {
+			t.Fatalf("root show: %+v", r)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"odac/internal/mtls"
 	"odac/internal/netmode"
 	"odac/internal/ports"
+	"odac/internal/proxy/errorpage"
 	"odac/internal/rundir"
 	"odac/internal/supervise"
 )
@@ -631,6 +632,9 @@ func (p *Proxy) buildPayload(ips, sockets map[string]string) map[string]any {
 		}
 		if clientAuthApps[fmt.Sprint(record["appId"])] {
 			entry["mtls"] = mtls.DomainPayload(record, appKey)
+		}
+		if record["errorPage"] == true {
+			entry["errorPage"] = errorpage.Path(p.cfg.BaseDir(), name)
 		}
 		if analytics != nil {
 			entry["analytics"] = analytics.Site(name)

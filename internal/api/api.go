@@ -216,6 +216,9 @@ func (s *Server) HostSocketDir() string {
 // the host's network namespace reaches every loopback service and, as root,
 // can join the proxy's SO_REUSEPORT groups on :80 and :443.
 //
+// domain.errorpage.* work on any domain, and set replaces what visitors of another
+// app's site see while that app is down.
+//
 // app.source.fetch writes a file of the sender's choice to the apps' disk and
 // is the Cloud's half of an upload. It is not registered here at all; the entry
 // keeps it closed should that change.
@@ -240,6 +243,9 @@ var appDeniedActions = map[string]bool{
 	"app.device.add":         true,
 	"app.network":            true,
 	"app.source.fetch":       true,
+	"domain.errorpage.reset": true,
+	"domain.errorpage.set":   true,
+	"domain.errorpage.show":  true,
 	"domain.mtls.set":        true,
 	"domain.mtls.cert.scope": true,
 	"domain.mtls.ca.import":  true,

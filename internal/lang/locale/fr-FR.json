@@ -76,5 +76,20 @@
   "Invalid subdomain name.": "Nom de sous-domaine invalide.",
   "Subdomain %s1 deleted successfully from domain %s2.": "Sous-domaine %s1 supprimé avec succès du domaine %s2.",
   "%s is a domain.": "%s est un domaine.",
-  "Enter the subdomain name (subdomain.example.com): ": "Entrez le nom du sous-domaine (subdomaine.exemple.com): "
+  "Enter the subdomain name (subdomain.example.com): ": "Entrez le nom du sous-domaine (subdomaine.exemple.com): ",
+  "Show your own HTML file when the app cannot answer or a visitor is refused. Styles, images and fonts must be inside the file": "Afficher votre propre fichier HTML quand l'application ne peut pas répondre ou qu'un visiteur est refusé. Les styles, images et polices doivent être dans le fichier",
+  "Print a domain's own error page": "Afficher la page d'erreur propre à un domaine",
+  "Go back to the default error page": "Revenir à la page d'erreur par défaut",
+  "Enter the HTML file: ": "Entrez le fichier HTML: ",
+  "Failed to read %s: %s": "Impossible de lire %s: %s",
+  "This error page cannot be used: %s.": "Cette page d'erreur ne peut pas être utilisée: %s.",
+  "the page is empty": "la page est vide",
+  "the page is not UTF-8 text": "la page n'est pas du texte UTF-8",
+  "the page is larger than 256 KB": "la page dépasse 256 Ko",
+  "The error page of %s could not be saved: %s": "La page d'erreur de %s n'a pas pu être enregistrée: %s",
+  "%s now uses your error page.": "%s utilise maintenant votre page d'erreur.",
+  "%s uses the default error page.": "%s utilise la page d'erreur par défaut.",
+  "%s uses its own error page.": "%s utilise sa propre page d'erreur.",
+  "The error page of %s cannot be read, so visitors get the default one: %s": "La page d'erreur de %s est illisible, les visiteurs voient celle par défaut: %s",
+  "%s is a subdomain and uses the error page of %s.": "%s est un sous-domaine et utilise la page d'erreur de %s."
 }

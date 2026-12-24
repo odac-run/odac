@@ -76,5 +76,20 @@
   "Invalid subdomain name.": "Недопустимое имя субдомена.",
   "Subdomain %s1 deleted successfully from domain %s2.": "Субдомен %s1 успешно удален из домена %s2.",
   "%s is a domain.": "%s является доменом.",
-  "Enter the subdomain name (subdomain.example.com): ": "Введите имя субдомена (subdomain.example.com): "
+  "Enter the subdomain name (subdomain.example.com): ": "Введите имя субдомена (subdomain.example.com): ",
+  "Show your own HTML file when the app cannot answer or a visitor is refused. Styles, images and fonts must be inside the file": "Показывать свой HTML-файл, когда приложение не отвечает или посетителю отказано. Стили, изображения и шрифты должны быть внутри файла",
+  "Print a domain's own error page": "Вывести собственную страницу ошибки домена",
+  "Go back to the default error page": "Вернуться к стандартной странице ошибки",
+  "Enter the HTML file: ": "Введите HTML-файл: ",
+  "Failed to read %s: %s": "Не удалось прочитать %s: %s",
+  "This error page cannot be used: %s.": "Эту страницу ошибки нельзя использовать: %s.",
+  "the page is empty": "страница пуста",
+  "the page is not UTF-8 text": "страница не является текстом UTF-8",
+  "the page is larger than 256 KB": "страница больше 256 КБ",
+  "The error page of %s could not be saved: %s": "Не удалось сохранить страницу ошибки для %s: %s",
+  "%s now uses your error page.": "%s теперь использует вашу страницу ошибки.",
+  "%s uses the default error page.": "%s использует стандартную страницу ошибки.",
+  "%s uses its own error page.": "%s использует собственную страницу ошибки.",
+  "The error page of %s cannot be read, so visitors get the default one: %s": "Страницу ошибки для %s не удалось прочитать, посетители видят стандартную: %s",
+  "%s is a subdomain and uses the error page of %s.": "%s является поддоменом и использует страницу ошибки %s."
 }

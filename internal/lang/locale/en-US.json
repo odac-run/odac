@@ -45,5 +45,20 @@
     "Enter your authentication key: ": "Enter your authentication key: ",
     "WARNING: This will run the app as ROOT inside its container. Grant only to apps you trust.": "WARNING: This will run the app as ROOT inside its container. Grant only to apps you trust.",
     "Type \"yes\" to continue: ": "Type \"yes\" to continue: ",
-    "Aborted.": "Aborted."
+    "Aborted.": "Aborted.",
+    "Show your own HTML file when the app cannot answer or a visitor is refused. Styles, images and fonts must be inside the file": "Show your own HTML file when the app cannot answer or a visitor is refused. Styles, images and fonts must be inside the file",
+    "Print a domain's own error page": "Print a domain's own error page",
+    "Go back to the default error page": "Go back to the default error page",
+    "Enter the HTML file: ": "Enter the HTML file: ",
+    "Failed to read %s: %s": "Failed to read %s: %s",
+    "This error page cannot be used: %s.": "This error page cannot be used: %s.",
+    "the page is empty": "the page is empty",
+    "the page is not UTF-8 text": "the page is not UTF-8 text",
+    "the page is larger than 256 KB": "the page is larger than 256 KB",
+    "The error page of %s could not be saved: %s": "The error page of %s could not be saved: %s",
+    "%s now uses your error page.": "%s now uses your error page.",
+    "%s uses the default error page.": "%s uses the default error page.",
+    "%s uses its own error page.": "%s uses its own error page.",
+    "The error page of %s cannot be read, so visitors get the default one: %s": "The error page of %s cannot be read, so visitors get the default one: %s",
+    "%s is a subdomain and uses the error page of %s.": "%s is a subdomain and uses the error page of %s."
 }

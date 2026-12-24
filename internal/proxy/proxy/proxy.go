@@ -119,8 +119,9 @@ type Proxy struct {
 	cache          *CacheManager     // Smart adaptive asset cache
 	clientAuth     atomic.Pointer[clientAuthTable]
 	domains        map[string]config.Website
-	domainLabels   int         // most labels of any domains key, a "*." counted; under mu
-	hints          *HintsStore // 103 Early Hints engine
+	errorPages     atomic.Pointer[map[string]customPage] // by path, replaced on every config push
+	domainLabels   int                                   // most labels of any domains key, a "*." counted; under mu
+	hints          *HintsStore                           // 103 Early Hints engine
 	http3Available atomic.Bool
 	liveAuth       map[*liveClientAuth]struct{}
 	liveAuthMu     sync.Mutex
@@ -268,6 +269,13 @@ func (p *Proxy) SetSocketRoot(root string) {
 
 func (p *Proxy) UpdateConfig(domains map[string]config.Website, globalSSL *config.SSL, tunnels []config.Tunnel, memory *config.Memory) {
 	p.sockets.update(domains)
+	var known map[string]customPage
+	if pages := p.errorPages.Load(); pages != nil {
+		known = *pages
+	}
+	pages := loadErrorPages(domains, known)
+	p.errorPages.Store(&pages)
+
 	p.mu.Lock()
 	p.domains = domains
 	p.domainLabels = maxLabels(domains)
@@ -512,7 +520,11 @@ func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) 
 	id := r.Header.Get("X-Request-ID")
 	log.Printf("Proxy error for %s (request %s): %v", logSafe(r.Host), logSafe(id), err)
 	p.setEdgeHeaders(w.Header(), r)
-	errorpage.Write(w, r, upstreamFailure(err), errorpage.Options{RequestID: id})
+	host := requestHost(r)
+	p.mu.RLock()
+	site, _ := p.resolveDomain(host)
+	p.mu.RUnlock()
+	p.writeError(w, r, host, site, upstreamFailure(err), errorpage.Options{RequestID: id})
 }
 
 // upstreamFailure tells an app that cannot be reached from one that is too slow and one
@@ -644,7 +656,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Before the caches and early hints: a stopped app must not look half alive.
 	if website.Offline {
 		p.setEdgeHeaders(w.Header(), r)
-		errorpage.Write(w, r, errorpage.Unavailable, errorpage.Options{})
+		p.writeError(w, r, host, website, errorpage.Unavailable, errorpage.Options{})
 		return
 	}
 

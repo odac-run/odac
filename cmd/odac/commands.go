@@ -252,6 +252,7 @@ func init() {
 						return a.call("domain.list", data, false)
 					},
 				}},
+				{"error-page", errorPageCommand()},
 				{"mtls", mtlsCommand()},
 			},
 		}},

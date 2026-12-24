@@ -778,7 +778,7 @@ func (p *Proxy) gateClientAuth(w http.ResponseWriter, r *http.Request, host stri
 		debugLog("[mTLS] Denied %s with %d (status: %s)", host, deny, state.verify)
 		p.setEdgeHeaders(w.Header(), r)
 		if deny == http.StatusForbidden {
-			errorpage.Write(w, r, errorpage.CertificateRequired, errorpage.Options{})
+			p.writeError(w, r, host, site, errorpage.CertificateRequired, errorpage.Options{})
 		} else {
 			// 421 and 425 are instructions to the browser, which retries on its own.
 			http.Error(w, http.StatusText(deny), deny)

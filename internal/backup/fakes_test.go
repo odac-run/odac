@@ -616,7 +616,7 @@ func (h *harness) manager() *Manager {
 	m, err := New(Config{
 		Apps: h.apps, States: h.states, Planner: fakePlanner{},
 		NewRunner: func() (Runner, error) { return h.run, nil },
-		BaseDir:   h.base, ServerDirs: []string{server},
+		BaseDir:   h.base, ServerDirs: []string{server, filepath.Join(h.base, "error-pages")},
 		OnRecord:   func(r RunRecord) { h.recs <- r },
 		OnSnapshot: func(r SnapshotRecord) { h.snaps <- r },
 		ServerID:   testServerID,

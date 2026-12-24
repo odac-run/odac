@@ -6,8 +6,7 @@ import (
 )
 
 // Values fills a template's placeholders. Every value is escaped for HTML when it is
-// rendered, because the domain and the request ID come
-// from the client.
+// rendered, because the domain and the request ID come from the client.
 type Values struct {
 	Domain    string
 	Message   string
@@ -20,7 +19,6 @@ type Values struct {
 // request only joins strings. It is immutable and safe for concurrent use.
 type Template struct {
 	parts []part
-	size  int
 }
 
 type part struct {
@@ -32,7 +30,7 @@ type part struct {
 // {{title}}, with optional spaces inside the braces. Any other braces stay as they are, so inline CSS
 // and scripts need no escaping.
 func Parse(src string) *Template {
-	t := &Template{size: len(src)}
+	t := &Template{}
 	literal, from := 0, 0
 	for {
 		open := strings.Index(src[from:], "{{")
@@ -61,23 +59,28 @@ func Parse(src string) *Template {
 
 // Render returns the document with v in place of the placeholders.
 func (t *Template) Render(v Values) string {
-	var b strings.Builder
-	b.Grow(t.size + 256)
-	for _, p := range t.parts {
+	return strings.Join(t.pieces(v), "")
+}
+
+// pieces returns the rendered document in parts that share the template's own text, so
+// answering a flood of refused requests does not copy a large page for each of them.
+func (t *Template) pieces(v Values) []string {
+	out := make([]string, len(t.parts))
+	for i, p := range t.parts {
 		switch p.key {
 		case "":
-			b.WriteString(p.text)
+			out[i] = p.text
 		case "domain":
-			b.WriteString(html.EscapeString(v.Domain))
+			out[i] = html.EscapeString(v.Domain)
 		case "message":
-			b.WriteString(html.EscapeString(v.Message))
+			out[i] = html.EscapeString(v.Message)
 		case "request_id":
-			b.WriteString(html.EscapeString(v.RequestID))
+			out[i] = html.EscapeString(v.RequestID)
 		case "status":
-			b.WriteString(html.EscapeString(v.Status))
+			out[i] = html.EscapeString(v.Status)
 		case "title":
-			b.WriteString(html.EscapeString(v.Title))
+			out[i] = html.EscapeString(v.Title)
 		}
 	}
-	return b.String()
+	return out
 }

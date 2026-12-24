@@ -33,6 +33,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"odac/internal/api"
@@ -92,6 +93,7 @@ type Domain struct {
 	proxy      ProxyService
 	mail       MailService
 	clientAuth ClientAuthPruner
+	pages      sync.Mutex // keeps a record's errorPage mark and its file together
 }
 
 // NewDomain wires the manager. baseDir-derived paths come from cfg.
@@ -512,10 +514,13 @@ func (d *Domain) Delete(caller api.Caller, domainArg any, skipSync bool) api.Res
 			}
 		}
 
+		d.pages.Lock()
 		d.cfg.Mutate(func() {
 			delete(d.domainsLocked(false), domain)
 			d.cfg.Touch("domains")
 		})
+		d.removeErrorPage(domain)
+		d.pages.Unlock()
 		if d.clientAuth != nil {
 			d.clientAuth.Prune()
 		}

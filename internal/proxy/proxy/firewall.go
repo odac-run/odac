@@ -46,7 +46,12 @@ type Firewall struct {
 	lastSweep     time.Time
 	mu            sync.RWMutex
 	stopCleanup   chan struct{}
+	refuse        ErrorWriter
 }
+
+// ErrorWriter answers a request in place of the app. errorpage.Write and Proxy.WriteError
+// implement it.
+type ErrorWriter func(w http.ResponseWriter, r *http.Request, kind errorpage.Kind, opts errorpage.Options)
 
 type requestRecord struct {
 	count     int
@@ -126,9 +131,16 @@ func NewFirewall(cfg config.Firewall) *Firewall {
 		blockCounts:   make(map[string]*requestRecord),
 		wsCounts:      make(map[string]int),
 		stopCleanup:   make(chan struct{}),
+		refuse:        errorpage.Write,
 	}
 	go f.startCleanupLoop()
 	return f
+}
+
+// SetErrorWriter replaces the default pages the firewall refuses a visitor with. Call it
+// before serving.
+func (f *Firewall) SetErrorWriter(write ErrorWriter) {
+	f.refuse = write
 }
 
 func (f *Firewall) UpdateConfig(cfg config.Firewall) {
@@ -271,7 +283,7 @@ func (f *Firewall) Check(next http.Handler) http.Handler {
 
 		if blacklist.contains(addr, ip) {
 			log.Printf("Blocked request from blacklisted IP: %s", ip)
-			errorpage.Write(w, r, errorpage.Blocked, errorpage.Options{})
+			f.refuse(w, r, errorpage.Blocked, errorpage.Options{})
 			return
 		}
 
@@ -280,7 +292,7 @@ func (f *Firewall) Check(next http.Handler) http.Handler {
 				if count == rateLimit.Max+1 {
 					log.Printf("Rate limit exceeded for %s", key)
 				}
-				errorpage.Write(w, r, errorpage.RateLimited, errorpage.Options{
+				f.refuse(w, r, errorpage.RateLimited, errorpage.Options{
 					RetryAfter: time.Duration(rateLimit.WindowMs) * time.Millisecond,
 				})
 				return
@@ -292,7 +304,7 @@ func (f *Firewall) Check(next http.Handler) http.Handler {
 			if f.wsCounts[key] >= maxWS {
 				f.mu.Unlock()
 				log.Printf("Blocked WebSocket from %s: Max concurrent connections (%d) reached", key, maxWS)
-				errorpage.Write(w, r, errorpage.RateLimited, errorpage.Options{})
+				f.refuse(w, r, errorpage.RateLimited, errorpage.Options{})
 				return
 			}
 			f.wsCounts[key]++

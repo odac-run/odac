@@ -109,11 +109,11 @@ func compileDefaults() (out [kinds]compiled) {
 }
 
 // page renders the default page of kind for one request.
-func page(kind Kind, domain, requestID string) string {
+func page(kind Kind, domain, requestID string) []string {
 	if domain == "" && requestID == "" {
-		return defaults[kind].static
+		return []string{defaults[kind].static}
 	}
-	return defaults[kind].variants[present(domain)][present(requestID)].Render(definitions[kind].values(domain, requestID))
+	return defaults[kind].variants[present(domain)][present(requestID)].pieces(definitions[kind].values(domain, requestID))
 }
 
 func present(s string) int {
@@ -143,6 +143,9 @@ type Options struct {
 	// Domain is shown on the page. Only a checked hostname belongs here, since the
 	// client picks its Host header.
 	Domain string
+	// Page is the domain's own page, used instead of the default one. Nil takes the
+	// default.
+	Page *Template
 	// RequestID is shown to the visitor so a report can be matched with the log.
 	RequestID string
 	// RetryAfter is sent as Retry-After. Zero takes the kind's default.
@@ -155,15 +158,23 @@ func Write(w http.ResponseWriter, r *http.Request, kind Kind, opts Options) {
 	d := definitions[kind]
 	wantsPage := AcceptsHTML(r)
 
-	body, contentType := d.title+"\n", "text/plain; charset=utf-8"
+	body, contentType := []string{d.title, "\n"}, "text/plain; charset=utf-8"
 	if wantsPage {
 		contentType = "text/html; charset=utf-8"
-		body = page(kind, opts.Domain, safeRequestID(opts.RequestID))
+		if id := safeRequestID(opts.RequestID); opts.Page != nil {
+			body = opts.Page.pieces(d.values(opts.Domain, id))
+		} else {
+			body = page(kind, opts.Domain, id)
+		}
+	}
+	size := 0
+	for _, s := range body {
+		size += len(s)
 	}
 
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Length", strconv.Itoa(len(body)))
+	h.Set("Content-Length", strconv.Itoa(size))
 	h.Set("Content-Type", contentType)
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 	h.Set("Server", "ODAC")
@@ -182,7 +193,11 @@ func Write(w http.ResponseWriter, r *http.Request, kind Kind, opts Options) {
 
 	w.WriteHeader(d.status)
 	if r.Method != http.MethodHead {
-		_, _ = io.WriteString(w, body)
+		for _, s := range body {
+			if _, err := io.WriteString(w, s); err != nil {
+				return // the client is gone
+			}
+		}
 	}
 }
 

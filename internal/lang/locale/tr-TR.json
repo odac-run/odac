@@ -81,5 +81,20 @@
     "Delete a subdomain": "Bir alt alan adı sil",
     "Delete a Service": "Bir Hizmet Sil",
     "Authentication successful": "Kimlik doğrulama başarılı",
-    "Logged in": "Giriş yapıldı"
+    "Logged in": "Giriş yapıldı",
+    "Show your own HTML file when the app cannot answer or a visitor is refused. Styles, images and fonts must be inside the file": "Uygulama yanıt veremediğinde veya bir ziyaretçi reddedildiğinde kendi HTML dosyanızı gösterin. Stiller, görseller ve fontlar dosyanın içinde olmalıdır",
+    "Print a domain's own error page": "Bir alan adının kendi hata sayfasını yazdır",
+    "Go back to the default error page": "Varsayılan hata sayfasına dön",
+    "Enter the HTML file: ": "HTML dosyasını girin: ",
+    "Failed to read %s: %s": "%s okunamadı: %s",
+    "This error page cannot be used: %s.": "Bu hata sayfası kullanılamaz: %s.",
+    "the page is empty": "sayfa boş",
+    "the page is not UTF-8 text": "sayfa UTF-8 metin değil",
+    "the page is larger than 256 KB": "sayfa 256 KB'tan büyük",
+    "The error page of %s could not be saved: %s": "%s için hata sayfası kaydedilemedi: %s",
+    "%s now uses your error page.": "%s artık sizin hata sayfanızı kullanıyor.",
+    "%s uses the default error page.": "%s varsayılan hata sayfasını kullanıyor.",
+    "%s uses its own error page.": "%s kendi hata sayfasını kullanıyor.",
+    "The error page of %s cannot be read, so visitors get the default one: %s": "%s için hata sayfası okunamıyor, ziyaretçiler varsayılan sayfayı görüyor: %s",
+    "%s is a subdomain and uses the error page of %s.": "%s bir alt alan adıdır ve %s hata sayfasını kullanır."
 }

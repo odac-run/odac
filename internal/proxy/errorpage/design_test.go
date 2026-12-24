@@ -14,7 +14,7 @@ const maxPageBytes = 14 << 10
 
 func TestPageIsSelfContainedAndSmall(t *testing.T) {
 	for kind := range kinds {
-		body := page(kind, strings.Repeat("a", 253), strings.Repeat("a", maxRequestIDLen))
+		body := strings.Join(page(kind, strings.Repeat("a", 253), strings.Repeat("a", maxRequestIDLen)), "")
 		if len(body) > maxPageBytes {
 			t.Errorf("kind %d: %d bytes, limit %d", kind, len(body), maxPageBytes)
 		}
@@ -34,7 +34,7 @@ func TestPageNamesTheDomainWhenItKnowsIt(t *testing.T) {
 	if !strings.Contains(with, `<p class="domain">shop.example.com</p>`) || strings.Contains(with, "Request ID") {
 		t.Error("the page does not name the domain alone")
 	}
-	if strings.Contains(page(UnknownDomain, "", ""), `class="domain"`) {
+	if strings.Contains(strings.Join(page(UnknownDomain, "", ""), ""), `class="domain"`) {
 		t.Error("an empty domain line")
 	}
 }
@@ -51,7 +51,7 @@ func TestTitlesStayInsideTheEmbeddedFont(t *testing.T) {
 
 func TestPageStructureIsAccessible(t *testing.T) {
 	for kind, d := range definitions {
-		body := page(Kind(kind), "x.test", "abc")
+		body := strings.Join(page(Kind(kind), "x.test", "abc"), "")
 		for part, want := range map[string]int{
 			`<html lang="en">`: 1, "<title>": 1, "<main>": 1, "<h1>": 1, "<h2": 0, "<h3": 0,
 			`name="viewport"`: 1, "maximum-scale": 0, "user-scalable": 0,
