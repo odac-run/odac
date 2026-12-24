@@ -36,6 +36,8 @@ odac app restart [-i|--id] <app>                         # Restart app
 ```bash
 odac domain add [-d|--domain] <domain> [-a|--app] <appId>  # Add domain
 odac domain delete [-d|--domain] <domain>                    # Delete domain
+odac domain error-page set [-d|--domain] <domain> [-f|--file] <html> # Use your own error page
+odac domain error-page show|reset [-d|--domain] <domain>     # Print it or go back to the default
 odac domain list [-a|--app] <appId>                          # List domains
 ```
 

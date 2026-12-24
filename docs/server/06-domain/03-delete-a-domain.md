@@ -32,4 +32,5 @@ odac domain delete mysite.com
 
 - **DNS Records:** ODAC will attempt to automatically delete the DNS records associated with the domain.
 - **SSL Certificates:** The SSL certificate files will remain on the server but will no longer be renewed for this domain.
+- **Error Page:** If the domain has [its own error page](../07-proxy/05-error-pages.md), it is deleted too.
 - **Application Access:** The application will no longer be accessible via this domain after deletion.

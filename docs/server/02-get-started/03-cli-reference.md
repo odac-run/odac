@@ -222,6 +222,17 @@ odac domain delete -d example.com
 odac domain delete --domain example.com
 ```
 
+#### `odac domain error-page`
+Show your own HTML page when an app cannot answer or a visitor is refused. See [Error Pages](../07-proxy/05-error-pages.md).
+
+```bash
+odac domain error-page set -d example.com --file error.html   # Use your own page
+odac domain error-page show -d example.com                    # Print the page in use
+odac domain error-page reset -d example.com                   # Go back to the default page
+```
+
+A subdomain uses the page of its main domain.
+
 #### `odac domain list`
 List all domains or filter by application.
 

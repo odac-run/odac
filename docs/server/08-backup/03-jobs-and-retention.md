@@ -13,7 +13,7 @@ odac backup job create --name media --target nas --apps photos --every 1d --max-
 |---|---|---|
 | `--target` | The target the job writes to. It cannot change later. | (required) |
 | `--apps a,b` / `--all` | The apps to back up. `--all` also covers apps added later; a fixed list would silently leave a new app out. | (one is required) |
-| `--server` | Also back up ODAC's own state: config, certificates (including the DKIM and mTLS CA keys), databases, mail. | off |
+| `--server` | Also back up ODAC's own state: config, certificates (including the DKIM and mTLS CA keys), databases, mail, and your own error pages. | off |
 | `--every` | How often: `15m` to `31d`. | `1d` |
 | `--density` | How densely old backups are kept: `low`, `normal`, `high` or a number. | `normal` |
 | `--max-age` | Days after which backups go, whatever the density. | none |
