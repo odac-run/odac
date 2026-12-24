@@ -440,8 +440,16 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 
 	m.log.Log("Redeploying app %s (type: %s)", name, typ)
 
+	imageName := appImage
+	if imageName == "" {
+		imageName = buildRepo(name)
+	}
+
 	var logCtrl *applog.BuildControl
 	greenName := ""
+	// rebuilt: the app's image reference names the new build. stopped: the
+	// old container is gone (recreate path).
+	rebuilt, stopped := false, false
 
 	fail := func(err error) *api.Result {
 		m.log.Error("Redeploy failed for %s: %s", name, err.Error())
@@ -457,16 +465,15 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 			m.deps.Docker.Remove(greenName)
 			m.cleanupGreenArtifacts(greenName)
 		}
+		if rebuilt && !m.appDeleted(idNum) {
+			previous, _ := app[buildIDKey].(string)
+			m.returnToBuild(name, imageName, previous, idNum, stopped)
+		}
 		m.set(idNum, map[string]any{"status": "errored"})
 		if errors.Is(err, docker.ErrUnsupportedRuntimeVersion) {
 			return res(false, err.Error())
 		}
 		return res(false, __("Redeploy failed: %s", err.Error()))
-	}
-
-	imageName := appImage
-	if imageName == "" {
-		imageName = buildRepo(name)
 	}
 
 	// Step 1: fetch the latest code (app still running -> zero downtime).
@@ -503,6 +510,8 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 		return fail(err)
 	}
 
+	rebuilt = true
+
 	if m.appDeleted(idNum) {
 		return res(false, "App was deleted during build phase.")
 	}
@@ -536,6 +545,7 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 
 		logCtrl.StartPhase("stop_old_container")
 		m.Stop(idNum)
+		stopped = true
 		logCtrl.EndPhase("stop_old_container", true)
 
 		m.set(idNum, map[string]any{"active": true, "status": "starting"})
@@ -608,4 +618,27 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 	m.hubTrigger("app.list")
 	logCtrl.Finalize(true)
 	return res(true, __("App %s redeployed successfully.", name))
+}
+
+// returnToBuild undoes what a failed redeploy did to the version that was live.
+// The build already moved the app's image reference, so without this the next
+// restart or respawn would start the version that just failed. With stopped the
+// old container is gone too, and is started again from its kept image.
+func (m *Manager) returnToBuild(name, imageName, previous string, id float64, stopped bool) {
+	if !validBuildID(previous) {
+		return // nothing kept to go back to
+	}
+	if err := m.deps.Docker.TagImage(buildRef(name, previous), imageName); err != nil {
+		m.log.Error("Could not return %s to build %s: %s", name, previous, err.Error())
+		return
+	}
+	if !stopped {
+		return
+	}
+	if err := m.runBuiltApp(id, ""); err != nil {
+		m.log.Error("Could not start build %s of %s again: %s", previous, name, err.Error())
+		return
+	}
+	m.log.Log("Returned %s to build %s", name, previous)
+	m.proxySync()
 }

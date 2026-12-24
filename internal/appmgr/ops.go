@@ -1472,6 +1472,9 @@ func (m *Manager) List(detailed bool) *api.Result {
 			if rt := docker.RuntimeRow(lastBuild.Metadata["runtime"]); rt != nil {
 				build["runtime"] = rt
 			}
+			if up := uploadRow(lastBuild.Metadata[uploadKey]); up != nil {
+				build[uploadKey] = up
+			}
 			cp["build"] = build
 		}
 		health := logger.GetHealth()

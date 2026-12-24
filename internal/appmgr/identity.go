@@ -1,6 +1,8 @@
 package appmgr
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -68,6 +70,12 @@ func (m *Manager) applyIdentity(cp map[string]any, status docker.Status) {
 	}
 
 	if up := uploadRow(cp[uploadKey]); up != nil && cp["type"] == typeUpload {
+		// Said only when it is gone (after a rollback): without the archive
+		// the app cannot be rebuilt until the file is uploaded again.
+		name, _ := cp["name"].(string)
+		if info, err := os.Lstat(keptArchive(filepath.Join(m.appsPath(), name), up)); err != nil || !info.Mode().IsRegular() {
+			up["kept"] = false
+		}
 		cp[uploadKey] = up
 	} else {
 		delete(cp, uploadKey)

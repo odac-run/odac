@@ -436,7 +436,7 @@ func (m *Manager) redeployUploadSource(name string, app map[string]any, payload 
 		return m.stagedCodeSource(name, payload.Source, running)
 	}
 	missing := func() (*codeSource, *api.Result) {
-		return nil, res(false, __("The uploaded file of the running version is not kept on this server anymore. Upload it again to deploy it."))
+		return nil, res(false, __("The uploaded file of the running version is not kept on this server anymore. Upload it again to deploy it."), map[string]any{"code": "source_missing"})
 	}
 	if running == nil {
 		return missing()

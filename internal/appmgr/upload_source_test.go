@@ -115,6 +115,16 @@ func (fx *uploadFixture) mustCreate(t *testing.T, name, id string) {
 	fx.waitIdle(t)
 }
 
+// listed is an app's app.list row.
+func (fx *uploadFixture) listed(name string) map[string]any {
+	for _, r := range fx.m.List(true).Data.([]any) {
+		if row := r.(map[string]any); row["name"] == name {
+			return row
+		}
+	}
+	return nil
+}
+
 // kept lists the archives stored for an app.
 func (fx *uploadFixture) kept(name string) []string {
 	return dirNames(filepath.Join(fx.apps, name, keptDir))
@@ -371,6 +381,13 @@ func TestRedeployUpload(t *testing.T) {
 	if !slices.Equal(tree, []string{"index.html"}) {
 		t.Errorf("a removed file is still built: %v", tree)
 	}
+	row := fx.listed("site")
+	if up := row["upload"].(map[string]any); up["sha256"] != second || up["kept"] != nil {
+		t.Errorf("listed upload = %v", up)
+	}
+	if up, _ := row["build"].(map[string]any)["upload"].(map[string]any); up["sha256"] != second || up["file"] != "up2.zip" {
+		t.Errorf("listed build = %v", row["build"])
+	}
 	if got := fx.kept("site"); upload() != second || !slices.Equal(got, []string{second + ".zip"}) {
 		t.Errorf("record %v, kept %v", upload(), got)
 	}
@@ -439,6 +456,7 @@ func TestListReportsUploadApps(t *testing.T) {
 		rows[row["name"].(string)] = row
 	}
 	site := rows["site"]
+	upload["kept"] = false // no archive on disk
 	if !reflect.DeepEqual(site["upload"], upload) || site["runtime"] == nil || !reflect.DeepEqual(site["localBuilds"], []string{"build_1_a"}) {
 		t.Errorf("site = %v", site)
 	}
@@ -471,7 +489,10 @@ func TestRollbackRestoresTheUpload(t *testing.T) {
 	if up["sha256"] != first || up["file"] != "up1.zip" {
 		t.Errorf("upload = %v", up)
 	}
-	if r := fx.m.Redeploy(RedeployPayload{Container: "site"}); r.Status || !strings.Contains(jsString(r.Message), "not kept") {
+	if got := fx.listed("site")["upload"].(map[string]any); got["kept"] != false {
+		t.Errorf("the missing archive is not reported: %v", got)
+	}
+	if r := fx.m.Redeploy(RedeployPayload{Container: "site"}); r.Status || code(r) != "source_missing" || !strings.Contains(jsString(r.Message), "not kept") {
 		t.Errorf("r = %+v, want a refusal instead of building the newer file", r)
 	}
 }
@@ -536,5 +557,46 @@ func TestCleanFileName(t *testing.T) {
 	}
 	if got := cleanFileName(strings.Repeat("ş", 200)); len(got) > maxFileName || !strings.HasPrefix(got, "ş") {
 		t.Errorf("len = %d", len(got))
+	}
+}
+
+// TestFailedRedeployReturnsToTheLiveBuild: the build has already moved the
+// app's image reference, so a failed start must point it back, or the next
+// restart would run the version that just failed.
+func TestFailedRedeployReturnsToTheLiveBuild(t *testing.T) {
+	for _, blueGreen := range []bool{true, false} {
+		fx := newUploadFixture(t, nil)
+		fx.mustFetch(t, "up1", map[string]string{"index.html": "1"})
+		fx.dock.buildImageID = "sha256:one"
+		fx.mustCreate(t, "site", "up1")
+		build, _ := fx.findApp("site")[buildIDKey].(string)
+		if blueGreen {
+			fx.cfg.Mutate(func() { fx.cfg.Set("domains", map[string]any{"a.com": map[string]any{"appId": "site"}}) })
+		}
+		fx.mustFetch(t, "up2", map[string]string{"index.html": "2"})
+		fx.dock.buildImageID = "sha256:two"
+		failures := 1
+		fx.dock.runErr = func(string) error {
+			if failures--; failures >= 0 {
+				return errTest
+			}
+			return nil
+		}
+		if r := fx.m.Redeploy(RedeployPayload{Container: "site", Source: "up2"}); r.Status {
+			t.Fatal("expected failure")
+		}
+		fx.waitIdle(t)
+		if got := fx.dock.images["odac-app-site"]; got != "sha256:one" {
+			t.Errorf("blueGreen=%v: the app's image is %q", blueGreen, got)
+		}
+		app := fx.findApp("site")
+		if app[buildIDKey] != build || app["active"] != true {
+			t.Errorf("blueGreen=%v: record = %v", blueGreen, app)
+		}
+		// Recreate: the first start, the failed one, the old version again.
+		runs := len(fx.dock.runCalls)
+		if want := map[bool]int{true: 2, false: 3}[blueGreen]; runs != want {
+			t.Errorf("blueGreen=%v: %d starts, want %d", blueGreen, runs, want)
+		}
 	}
 }

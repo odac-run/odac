@@ -14,9 +14,11 @@ ODAC then builds the archive the same way it builds a repository: with your `Doc
 
 ### Where It Is Kept
 
-The archive of the running version stays in the app's directory under `.source`, so the app can be rebuilt without sending the file again. A new version replaces it once it is live; if its build fails, the old version keeps running. Volumes are not touched.
+The archive of the running version stays in the app's directory under `.source`, so the app can be rebuilt without sending the file again. A new version replaces it once it is live. Files the new version no longer has are gone; volumes and environment variables stay.
 
-After a rollback the app runs an earlier build whose archive is no longer kept. It restarts normally, but rebuilding it needs a new upload.
+If the build fails, the old version keeps running. If the new version is built but its container cannot start, the app returns to the old one.
+
+The images of the last three builds are kept for an instant rollback. After one, the app runs an earlier build whose archive is no longer kept. It restarts normally, but rebuilding it needs a new upload.
 
 An uploaded file that is never deployed is removed after an hour.
 

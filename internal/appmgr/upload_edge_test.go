@@ -33,12 +33,19 @@ import (
 //	ODAC_DOCKER_TESTS=1 ODAC_EDGE_BIN=/tmp/odac-tunnel go test -v -timeout 15m ./internal/appmgr/ -run TestDockerUploadThroughEdge
 const edgeBinEnv = "ODAC_EDGE_BIN"
 
+// roomyDocker is a real engine whose disk has space left.
+type roomyDocker struct{ Docker }
+
+func (roomyDocker) DataRootSpace() (free, total uint64, ok bool) { return 1, 1, true }
+
 // localEdge is an odac-tunnel process and the hub link that grants its uploads.
 type localEdge struct {
 	t    *testing.T
 	url  string
 	conn *websocket.Conn
-	next int
+	// granted carries the edge's answers to upload.grant.
+	granted chan map[string]any
+	next    int
 }
 
 func startLocalEdge(t *testing.T) *localEdge {
@@ -84,13 +91,26 @@ func startLocalEdge(t *testing.T) *localEdge {
 			t.Logf("edge log:\n%s", out.String())
 		}
 	})
-	e := &localEdge{t: t, url: fmt.Sprintf("http://localhost:%d", port)}
+	e := &localEdge{t: t, url: fmt.Sprintf("http://localhost:%d", port), granted: make(chan map[string]any, 16)}
 	select {
 	case e.conn = <-conns:
 	case <-time.After(20 * time.Second):
 		t.Fatal("the edge did not connect to its hub")
 	}
 	t.Cleanup(func() { e.conn.Close() })
+	// Reading is what answers the edge's pings. Without it the edge drops the
+	// link after 75 silent seconds, in the middle of a slow build.
+	go func() {
+		for {
+			var msg map[string]any
+			if err := e.conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			if msg["action"] == "upload.granted" {
+				e.granted <- msg
+			}
+		}
+	}()
 	return e
 }
 
@@ -111,19 +131,15 @@ func (e *localEdge) grant(size int) (id, browser, agent string) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	e.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	for {
-		var msg map[string]any
-		if err := e.conn.ReadJSON(&msg); err != nil {
-			e.t.Fatal(err)
+	select {
+	case msg := <-e.granted:
+		if msg["id"] != id || msg["ok"] != true {
+			e.t.Fatalf("grant %s: %v", id, msg)
 		}
-		if msg["action"] == "upload.granted" && msg["id"] == id {
-			if msg["ok"] != true {
-				e.t.Fatalf("grant refused: %v", msg)
-			}
-			return id, browser, agent
-		}
+	case <-time.After(10 * time.Second):
+		e.t.Fatalf("the edge did not answer grant %s", id)
 	}
+	return id, browser, agent
 }
 
 // put sends body the way the dashboard's browser does. cut ends it early.
@@ -260,6 +276,67 @@ func TestDockerUploadThroughEdge(t *testing.T) {
 			t.Fatalf("rebuild: %v", r.Message)
 		}
 		answers(t, "up-static", 80, "static two")
+	})
+
+	t.Run("what the new version dropped is gone", func(t *testing.T) {
+		id := sourceID(t, fetch(t, "site3.zip", zipOf(t, map[string]string{"index.html": "static three", "old.html": "x"})), "static")
+		if r := e.m.Redeploy(RedeployPayload{Container: "up-static", Source: id}); !r.Status {
+			t.Fatalf("redeploy: %v", r.Message)
+		}
+		id = sourceID(t, fetch(t, "site4.zip", zipOf(t, map[string]string{"index.html": "static four"})), "static")
+		if r := e.m.Redeploy(RedeployPayload{Container: "up-static", Source: id}); !r.Status {
+			t.Fatalf("redeploy: %v", r.Message)
+		}
+		answers(t, "up-static", 80, "static four")
+		ip, _ := e.client.GetIP("up-static")
+		resp, err := http.Get("http://" + ip + "/old.html")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("old.html answers %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("a version that fails leaves the old one", func(t *testing.T) {
+		for step, dockerfile := range map[string]string{
+			"build": "FROM alpine:3.22\nRUN false\n",
+			"start": "FROM alpine:3.22\nEXPOSE 8099\nCMD [\"/nope\"]\n",
+		} {
+			id := sourceID(t, fetch(t, step+".zip", zipOf(t, map[string]string{"Dockerfile": dockerfile})), "dockerfile")
+			if r := e.m.Redeploy(RedeployPayload{Container: "up-docker", Source: id}); r.Status {
+				t.Fatalf("%s: expected failure", step)
+			}
+			answers(t, "up-docker", 8099, "docker one")
+			// A restart starts what the app's image reference names.
+			if r := e.m.Restart("up-docker"); !r.Status {
+				t.Fatalf("%s: restart: %v", step, r.Message)
+			}
+			answers(t, "up-docker", 8099, "docker one")
+			os.RemoveAll(filepath.Join(e.m.uploadsPath(), id)) // the sweep's work, an hour later
+		}
+	})
+
+	t.Run("another runtime, then back", func(t *testing.T) {
+		// Under 10 percent free only the running build is kept, so the disk
+		// of whoever runs this must not decide the test.
+		engine := e.m.deps.Docker
+		e.m.deps.Docker = roomyDocker{engine}
+		defer func() { e.m.deps.Docker = engine }()
+		first, _ := e.appRecord("up-node")[buildIDKey].(string)
+		pin := map[string]any{"version": "22"}
+		if r := e.m.Redeploy(RedeployPayload{Container: "up-node", Runtime: pin, HasRuntime: true}); !r.Status {
+			t.Fatalf("rebuild: %v", r.Message)
+		}
+		answers(t, "up-node", 3000, "node one")
+		if out, err := runDocker(e.dcDir, "exec", "up-node", "node", "--version"); err != nil || !strings.HasPrefix(out, "v22.") {
+			t.Errorf("node = %q, %v", out, err)
+		}
+		if r := e.m.Rollback(RollbackPayload{Container: "up-node", BuildID: first}); !r.Success {
+			t.Fatalf("rollback: %+v", r)
+		}
+		answers(t, "up-node", 3000, "node one")
 	})
 
 	t.Run("refusals", func(t *testing.T) {
