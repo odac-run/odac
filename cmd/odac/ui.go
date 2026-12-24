@@ -58,6 +58,7 @@ type renderer struct {
 	messageOnly bool // a success prints its message only (see callMessage)
 	lastProcess string
 	sawProgress bool
+	reason      string // a refusal's machine-readable reason, once final ran
 }
 
 func (r *renderer) progress(p apiproto.Progress) {
@@ -78,6 +79,12 @@ func (r *renderer) final(resp *apiproto.Response) {
 		fmt.Fprintln(r.out)
 	}
 	if !resp.Result {
+		var refusal struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(resp.Data, &refusal) == nil {
+			r.reason = refusal.Reason
+		}
 		msg := resp.Message
 		if msg == "" {
 			msg = "Unknown error"
@@ -107,8 +114,9 @@ func onlyCode(data json.RawMessage) bool {
 	if json.Unmarshal(data, &m) != nil || len(m) != 1 {
 		return false
 	}
-	_, ok := m["code"]
-	return ok
+	_, code := m["code"]
+	_, reason := m["reason"]
+	return code || reason
 }
 
 // renderData prints the final response payload: non-empty arrays of rows as a

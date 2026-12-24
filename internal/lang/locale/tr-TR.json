@@ -96,5 +96,19 @@
     "%s uses the default error page.": "%s varsayılan hata sayfasını kullanıyor.",
     "%s uses its own error page.": "%s kendi hata sayfasını kullanıyor.",
     "The error page of %s cannot be read, so visitors get the default one: %s": "%s için hata sayfası okunamıyor, ziyaretçiler varsayılan sayfayı görüyor: %s",
-    "%s is a subdomain and uses the error page of %s.": "%s bir alt alan adıdır ve %s hata sayfasını kullanır."
+    "%s is a subdomain and uses the error page of %s.": "%s bir alt alan adıdır ve %s hata sayfasını kullanır.",
+    "Enter the Docker image name or link: ": "Docker imaj adını veya linkini girin: ",
+    "To install a Docker image instead, run: %s": "Bunun yerine Docker imajı kurmak için: %s",
+    "A local image with this name is already used by another app.": "Bu adda yerel bir imajı başka bir uygulama kullanıyor.",
+    "The registry could not be reached or refused the request. Try again later.": "Registry'ye ulaşılamadı veya istek reddedildi. Daha sonra tekrar deneyin.",
+    "The image was not found, or it is private. Check its name and tag.": "İmaj bulunamadı veya özel. Adını ve etiketini kontrol edin.",
+    "The registry's pull limit is reached. Try again later.": "Registry'nin indirme sınırına ulaşıldı. Daha sonra tekrar deneyin.",
+    "The image has no version for this server's CPU architecture.": "İmajın bu sunucunun işlemci mimarisine uygun sürümü yok.",
+    "The image's metadata is too large to be installed safely.": "İmajın üst verisi güvenle kurulamayacak kadar büyük.",
+    "There is not enough free disk space for this image.": "Bu imaj için yeterli boş disk alanı yok.",
+    "Downloading the image took too long.": "İmajın indirilmesi çok uzun sürdü.",
+    "Images can only be installed from %s.": "İmajlar yalnızca şuralardan kurulabilir: %s.",
+    "Images pinned by digest are not supported yet. Use a tag.": "Digest ile sabitlenmiş imajlar henüz desteklenmiyor. Etiket kullanın.",
+    "This name is reserved for images built on this server.": "Bu ad, bu sunucuda derlenen imajlara ayrılmış.",
+    "This is not a valid image name.": "Bu geçerli bir imaj adı değil."
 }

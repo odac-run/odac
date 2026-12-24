@@ -91,6 +91,10 @@
         {
           "file": "13-uploaded-apps.md",
           "title": "Uploaded Apps"
+        },
+        {
+          "file": "14-docker-images.md",
+          "title": "Docker Images"
         }
       ]
     },

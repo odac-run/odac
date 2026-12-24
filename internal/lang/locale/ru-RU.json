@@ -91,5 +91,19 @@
   "%s uses the default error page.": "%s использует стандартную страницу ошибки.",
   "%s uses its own error page.": "%s использует собственную страницу ошибки.",
   "The error page of %s cannot be read, so visitors get the default one: %s": "Страницу ошибки для %s не удалось прочитать, посетители видят стандартную: %s",
-  "%s is a subdomain and uses the error page of %s.": "%s является поддоменом и использует страницу ошибки %s."
+  "%s is a subdomain and uses the error page of %s.": "%s является поддоменом и использует страницу ошибки %s.",
+  "Enter the Docker image name or link: ": "Введите имя или ссылку на образ Docker: ",
+  "To install a Docker image instead, run: %s": "Чтобы установить образ Docker, выполните: %s",
+  "A local image with this name is already used by another app.": "Локальный образ с таким именем уже используется другим приложением.",
+  "The registry could not be reached or refused the request. Try again later.": "Реестр недоступен или отклонил запрос. Повторите попытку позже.",
+  "The image was not found, or it is private. Check its name and tag.": "Образ не найден или является приватным. Проверьте имя и тег.",
+  "The registry's pull limit is reached. Try again later.": "Достигнут лимит загрузок реестра. Повторите попытку позже.",
+  "The image has no version for this server's CPU architecture.": "У образа нет версии для архитектуры процессора этого сервера.",
+  "The image's metadata is too large to be installed safely.": "Метаданные образа слишком велики для безопасной установки.",
+  "There is not enough free disk space for this image.": "Недостаточно места на диске для этого образа.",
+  "Downloading the image took too long.": "Загрузка образа заняла слишком много времени.",
+  "Images can only be installed from %s.": "Образы можно устанавливать только из %s.",
+  "Images pinned by digest are not supported yet. Use a tag.": "Образы с привязкой по digest пока не поддерживаются. Используйте тег.",
+  "This name is reserved for images built on this server.": "Это имя зарезервировано для образов, собранных на этом сервере.",
+  "This is not a valid image name.": "Недопустимое имя образа."
 }

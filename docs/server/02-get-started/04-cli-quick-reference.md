@@ -21,6 +21,7 @@ odac auth [-k|--key] <key>
 ```bash
 odac app api [-i|--id] <app> [--allow <actions>|--all|--off] # Grant API access
 odac app create [-n|--name] <name> [-u|--url] <gitUrl>  # Create app
+odac app create --image <image> [-n|--name] <name>       # Create app from a Docker image
 odac app delete [-i|--id] <app>                          # Delete app
 odac app device add [-a|--app] <app> [-d|--device] <path> # Connect device
 odac app device delete [-a|--app] <app> [-d|--device] <path> # Disconnect device

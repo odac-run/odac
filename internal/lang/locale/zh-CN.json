@@ -91,5 +91,19 @@
   "%s uses the default error page.": "%s 使用默认错误页面。",
   "%s uses its own error page.": "%s 使用自己的错误页面。",
   "The error page of %s cannot be read, so visitors get the default one: %s": "无法读取 %s 的错误页面，访客将看到默认页面: %s",
-  "%s is a subdomain and uses the error page of %s.": "%s 是子域名，使用 %s 的错误页面。"
+  "%s is a subdomain and uses the error page of %s.": "%s 是子域名，使用 %s 的错误页面。",
+  "Enter the Docker image name or link: ": "请输入 Docker 镜像名称或链接：",
+  "To install a Docker image instead, run: %s": "如需安装 Docker 镜像，请运行：%s",
+  "A local image with this name is already used by another app.": "同名的本地镜像已被其他应用使用。",
+  "The registry could not be reached or refused the request. Try again later.": "无法访问镜像仓库或请求被拒绝，请稍后重试。",
+  "The image was not found, or it is private. Check its name and tag.": "未找到该镜像，或镜像为私有。请检查名称和标签。",
+  "The registry's pull limit is reached. Try again later.": "已达到镜像仓库的拉取限制，请稍后重试。",
+  "The image has no version for this server's CPU architecture.": "该镜像没有适用于此服务器 CPU 架构的版本。",
+  "The image's metadata is too large to be installed safely.": "镜像元数据过大，无法安全安装。",
+  "There is not enough free disk space for this image.": "磁盘空间不足，无法安装该镜像。",
+  "Downloading the image took too long.": "下载镜像超时。",
+  "Images can only be installed from %s.": "只能从 %s 安装镜像。",
+  "Images pinned by digest are not supported yet. Use a tag.": "暂不支持通过 digest 固定的镜像，请使用标签。",
+  "This name is reserved for images built on this server.": "此名称保留给在本服务器上构建的镜像。",
+  "This is not a valid image name.": "这不是有效的镜像名称。"
 }

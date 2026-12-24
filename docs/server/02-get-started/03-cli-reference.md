@@ -66,7 +66,10 @@ odac app create
 ```bash
 odac app create -n my-app -u https://github.com/user/repo.git
 odac app create --name my-app --url https://github.com/user/repo.git
+odac app create --image ghcr.io/org/app:1.2 --name my-app
 ```
+
+`--image` installs a public Docker image. See [Docker Images](../03-app/14-docker-images.md).
 
 #### `odac app api`
 Let an application call ODAC's own API over the unix socket mounted into its container. See [API Access](../03-app/08-api-access.md).

@@ -278,7 +278,7 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 	recipe, err := m.deps.Hub.GetApp(appType)
 	if err != nil {
 		m.clog.Error("createFromRecipe: Failed to fetch recipe: %s", err.Error())
-		return res(false, __("Could not find recipe for %s: %s", appType, err.Error()))
+		return res(false, __("Could not find recipe for %s: %s", appType, err.Error()), map[string]any{"reason": "recipe_not_found"})
 	}
 
 	if imageOverride, _ := cfg["image"].(string); imageOverride != "" {

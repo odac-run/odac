@@ -91,5 +91,19 @@
   "%s uses the default error page.": "%s usa la página de error predeterminada.",
   "%s uses its own error page.": "%s usa su propia página de error.",
   "The error page of %s cannot be read, so visitors get the default one: %s": "No se puede leer la página de error de %s, los visitantes ven la predeterminada: %s",
-  "%s is a subdomain and uses the error page of %s.": "%s es un subdominio y usa la página de error de %s."
+  "%s is a subdomain and uses the error page of %s.": "%s es un subdominio y usa la página de error de %s.",
+  "Enter the Docker image name or link: ": "Introduzca el nombre o enlace de la imagen de Docker: ",
+  "To install a Docker image instead, run: %s": "Para instalar una imagen de Docker, ejecute: %s",
+  "A local image with this name is already used by another app.": "Otra aplicación ya usa una imagen local con este nombre.",
+  "The registry could not be reached or refused the request. Try again later.": "No se pudo acceder al registro o este rechazó la solicitud. Inténtelo más tarde.",
+  "The image was not found, or it is private. Check its name and tag.": "La imagen no existe o es privada. Compruebe el nombre y la etiqueta.",
+  "The registry's pull limit is reached. Try again later.": "Se alcanzó el límite de descargas del registro. Inténtelo más tarde.",
+  "The image has no version for this server's CPU architecture.": "La imagen no tiene versión para la arquitectura de CPU de este servidor.",
+  "The image's metadata is too large to be installed safely.": "Los metadatos de la imagen son demasiado grandes para instalarla con seguridad.",
+  "There is not enough free disk space for this image.": "No hay suficiente espacio en disco para esta imagen.",
+  "Downloading the image took too long.": "La descarga de la imagen tardó demasiado.",
+  "Images can only be installed from %s.": "Solo se pueden instalar imágenes de %s.",
+  "Images pinned by digest are not supported yet. Use a tag.": "Aún no se admiten imágenes fijadas por digest. Use una etiqueta.",
+  "This name is reserved for images built on this server.": "Este nombre está reservado para imágenes creadas en este servidor.",
+  "This is not a valid image name.": "Este no es un nombre de imagen válido."
 }

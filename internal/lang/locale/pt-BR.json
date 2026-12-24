@@ -91,5 +91,19 @@
   "%s uses the default error page.": "%s usa a página de erro padrão.",
   "%s uses its own error page.": "%s usa sua própria página de erro.",
   "The error page of %s cannot be read, so visitors get the default one: %s": "A página de erro de %s não pode ser lida, os visitantes veem a padrão: %s",
-  "%s is a subdomain and uses the error page of %s.": "%s é um subdomínio e usa a página de erro de %s."
+  "%s is a subdomain and uses the error page of %s.": "%s é um subdomínio e usa a página de erro de %s.",
+  "Enter the Docker image name or link: ": "Digite o nome ou link da imagem Docker: ",
+  "To install a Docker image instead, run: %s": "Para instalar uma imagem Docker, execute: %s",
+  "A local image with this name is already used by another app.": "Uma imagem local com este nome já é usada por outro app.",
+  "The registry could not be reached or refused the request. Try again later.": "O registro está inacessível ou recusou a solicitação. Tente mais tarde.",
+  "The image was not found, or it is private. Check its name and tag.": "A imagem não foi encontrada ou é privada. Verifique o nome e a tag.",
+  "The registry's pull limit is reached. Try again later.": "O limite de downloads do registro foi atingido. Tente mais tarde.",
+  "The image has no version for this server's CPU architecture.": "A imagem não tem versão para a arquitetura de CPU deste servidor.",
+  "The image's metadata is too large to be installed safely.": "Os metadados da imagem são grandes demais para uma instalação segura.",
+  "There is not enough free disk space for this image.": "Não há espaço em disco suficiente para esta imagem.",
+  "Downloading the image took too long.": "O download da imagem demorou demais.",
+  "Images can only be installed from %s.": "Imagens só podem ser instaladas de %s.",
+  "Images pinned by digest are not supported yet. Use a tag.": "Imagens fixadas por digest ainda não são suportadas. Use uma tag.",
+  "This name is reserved for images built on this server.": "Este nome é reservado para imagens criadas neste servidor.",
+  "This is not a valid image name.": "Este não é um nome de imagem válido."
 }

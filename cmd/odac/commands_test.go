@@ -155,6 +155,25 @@ func TestAppCreateVariants(t *testing.T) {
 		{"dev app type", []string{"app", "create", "node", "-D"}, "",
 			[]any{map[string]any{"type": "app", "app": "node", "dev": true}}},
 		{"plain type string", []string{"app", "create", "node"}, "", []any{"node"}},
+		{"git by url and name alone", []string{"app", "create", "-n", "my-app", "-u", "https://github.com/x/repo.git"}, "",
+			[]any{map[string]any{"type": "git", "url": "https://github.com/x/repo.git",
+				"name": "my-app", "branch": nil, "token": nil, "dev": false}}},
+		{"catalog app with a name", []string{"app", "create", "-n", "db", "mysql"}, "",
+			[]any{map[string]any{"type": "app", "app": "mysql", "name": "db"}}},
+		{"image flag", []string{"app", "create", "--image", "nginx", "--name", "web"}, "",
+			[]any{map[string]any{"type": "image", "image": "nginx", "name": "web"}}},
+		{"image tag", []string{"app", "create", "nginx:1.27"}, "",
+			[]any{map[string]any{"type": "image", "image": "nginx:1.27"}}},
+		{"image repository", []string{"app", "create", "org/app", "-n", "web"}, "",
+			[]any{map[string]any{"type": "image", "image": "org/app", "name": "web"}}},
+		{"registry link is not git", []string{"app", "create", "https://hub.docker.com/r/org/app"}, "",
+			[]any{map[string]any{"type": "image", "image": "https://hub.docker.com/r/org/app"}}},
+		{"package page is not git", []string{"app", "create", "https://github.com/org/app/pkgs/container/app"}, "",
+			[]any{map[string]any{"type": "image", "image": "https://github.com/org/app/pkgs/container/app"}}},
+		{"unsupported registry reaches the server", []string{"app", "create", "registry.example.test/org/app"}, "",
+			[]any{map[string]any{"type": "image", "image": "registry.example.test/org/app"}}},
+		{"interactive image", []string{"app", "create", "image"}, "ghcr.io/org/app\n",
+			[]any{map[string]any{"type": "image", "image": "ghcr.io/org/app"}}},
 		{"interactive git url", []string{"app", "create", "git"}, "https://github.com/x/asked.git\n",
 			[]any{map[string]any{"type": "git", "url": "https://github.com/x/asked.git",
 				"name": "asked", "branch": nil, "token": nil, "dev": false}}},
@@ -335,5 +354,32 @@ func TestWatchdogCommandEnvOverride(t *testing.T) {
 	cmd := watchdogCommand()
 	if cmd == nil || cmd.Path != "/opt/custom/watchdog" {
 		t.Errorf("cmd = %v", cmd)
+	}
+}
+
+// Commands and values that are not one word reach the right path, and only
+// what cannot be a git address is taken for an image.
+func TestNamesImage(t *testing.T) {
+	for arg, want := range map[string]bool{
+		"mysql": false, "nginx:1": true, "org/app": true, "docker pull org/app": true,
+		"https://github.com/x/repo": false, "ssh://git@example.test/x": false,
+		"git@github.com:x/repo.git": false, "https://quay.io/repository/org/app": true,
+	} {
+		if got := namesImage(arg); got != want {
+			t.Errorf("namesImage(%q) = %v", arg, got)
+		}
+	}
+}
+
+func TestUnknownCatalogAppSuggestsTheImage(t *testing.T) {
+	addr := fakeServer(t, func(_ apiproto.Request, conn net.Conn) {
+		conn.Write([]byte(`{"id":"r","result":false,"message":"no recipe","data":{"reason":"recipe_not_found"}}`))
+	})
+	a, _, errOut := testApp(t, addr)
+	if code := a.run([]string{"app", "create", "httpbin"}); code != 1 {
+		t.Fatalf("exit = %d", code)
+	}
+	if got := errOut.String(); !strings.Contains(got, "odac app create --image httpbin") || strings.Contains(got, "recipe_not_found") {
+		t.Errorf("stderr:\n%s", got)
 	}
 }

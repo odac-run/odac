@@ -14,6 +14,7 @@ import (
 
 	"odac/internal/api"
 	"odac/internal/gpu"
+	"odac/internal/imageref"
 )
 
 type command struct {
@@ -101,7 +102,7 @@ func init() {
 				}},
 				{"create", &command{
 					description: "Create a new application",
-					args:        []string{"-t", "--type", "-n", "--name", "-u", "--url", "-b", "--branch", "--token", "-D", "--dev"},
+					args:        []string{"-t", "--type", "-n", "--name", "-u", "--url", "-b", "--branch", "--token", "-I", "--image", "-D", "--dev"},
 					action:      appCreateAction,
 				}},
 				{"delete", &command{
@@ -430,10 +431,18 @@ func deriveAppName(url string) string {
 	return nameCharsRe.ReplaceAllString(base, "-")
 }
 
+// appCreateValueFlags are the flags of app create that take a value, which is
+// never the bare argument naming what to create.
+var appCreateValueFlags = []string{"-t", "--type", "-n", "--name", "-u", "--url", "-b", "--branch", "--token", "-I", "--image"}
+
 func appCreateAction(a *app, args []string) int {
 	typ := parseArg(args, "-t", "--type")
 	if typ == "" {
-		for _, arg := range args {
+		bare := args
+		for _, flag := range appCreateValueFlags {
+			bare = withoutFlagValue(bare, flag)
+		}
+		for _, arg := range bare {
 			if !strings.HasPrefix(arg, "-") {
 				typ = arg
 				break
@@ -441,13 +450,21 @@ func appCreateAction(a *app, args []string) int {
 		}
 	}
 	isDev := slices.Contains(args, "-D") || slices.Contains(args, "--dev")
+	name := parseArg(args, "-n", "--name")
+	url := parseArg(args, "-u", "--url")
+	image := parseArg(args, "-I", "--image")
 
-	if typ == "git" || typ == "github" {
-		url := parseArg(args, "-u", "--url")
+	if typ == "image" && image == "" {
+		image = a.question(__("Enter the Docker image name or link: "))
+	}
+	if image != "" {
+		return appCreateImage(a, image, name)
+	}
+
+	if typ == "git" || typ == "github" || (typ == "" && url != "") {
 		if url == "" {
 			url = a.question(__("Enter Git URL: "))
 		}
-		name := parseArg(args, "-n", "--name")
 		if name == "" {
 			name = deriveAppName(url)
 		}
@@ -467,20 +484,67 @@ func appCreateAction(a *app, args []string) int {
 		typ = a.question(__("Enter the app type or repo: "))
 	}
 
+	// Before the git check: a registry link is an https URL too.
+	if namesImage(typ) {
+		return appCreateImage(a, typ, name)
+	}
 	if gitSchemeRe.MatchString(typ) || gitScpRe.MatchString(typ) {
+		if name == "" {
+			name = deriveAppName(typ)
+		}
 		// Auto-detected Git URL: Node builds this object WITHOUT branch/token keys.
 		config := map[string]any{
 			"type": "git",
 			"url":  typ,
-			"name": deriveAppName(typ),
+			"name": name,
 			"dev":  isDev,
 		}
 		return a.call("app.create", []any{config}, false)
 	}
-	if isDev {
-		return a.call("app.create", []any{map[string]any{"type": "app", "app": typ, "dev": true}}, false)
+
+	var config any = typ
+	if isDev || name != "" {
+		object := map[string]any{"type": "app", "app": typ}
+		if isDev {
+			object["dev"] = true
+		}
+		if name != "" {
+			object["name"] = name
+		}
+		config = object
 	}
-	return a.call("app.create", []any{typ}, false)
+	r := &renderer{out: a.out, errOut: a.errOut}
+	code := a.callWith("app.create", []any{config}, r)
+	if r.reason == "recipe_not_found" {
+		if ref, err := imageref.Parse(typ); err == nil {
+			fmt.Fprintln(a.errOut, __("To install a Docker image instead, run: %s", "odac app create --image "+ref.Repository))
+		}
+	}
+	return code
+}
+
+// namesImage reports whether a bare argument names a Docker image and not a
+// catalog app (a single word) or a git repository.
+func namesImage(arg string) bool {
+	if !strings.ContainsAny(arg, "/:") {
+		return false
+	}
+	if _, err := imageref.Parse(arg); err == nil {
+		return true
+	}
+	// Not a readable image, but not a git address either: the server names
+	// what is wrong with it, as with an unsupported registry.
+	return !gitSchemeRe.MatchString(arg) && !gitScpRe.MatchString(arg)
+}
+
+// appCreateImage installs an image. The server reads the name, so the CLI and
+// the dashboard accept the same ones, and derives a missing app name.
+func appCreateImage(a *app, image, name string) int {
+	config := map[string]any{"type": "image", "image": image}
+	if name != "" {
+		config["name"] = name
+	}
+	return a.call("app.create", []any{config}, false)
 }
 
 // appIDArg resolves the app from -i/--id, else the first non-flag argument,

@@ -91,5 +91,19 @@
   "%s uses the default error page.": "%s utilise la page d'erreur par défaut.",
   "%s uses its own error page.": "%s utilise sa propre page d'erreur.",
   "The error page of %s cannot be read, so visitors get the default one: %s": "La page d'erreur de %s est illisible, les visiteurs voient celle par défaut: %s",
-  "%s is a subdomain and uses the error page of %s.": "%s est un sous-domaine et utilise la page d'erreur de %s."
+  "%s is a subdomain and uses the error page of %s.": "%s est un sous-domaine et utilise la page d'erreur de %s.",
+  "Enter the Docker image name or link: ": "Entrez le nom ou le lien de l'image Docker : ",
+  "To install a Docker image instead, run: %s": "Pour installer plutôt une image Docker, exécutez : %s",
+  "A local image with this name is already used by another app.": "Une image locale portant ce nom est déjà utilisée par une autre application.",
+  "The registry could not be reached or refused the request. Try again later.": "Le registre est injoignable ou a refusé la requête. Réessayez plus tard.",
+  "The image was not found, or it is private. Check its name and tag.": "L'image est introuvable ou privée. Vérifiez son nom et son tag.",
+  "The registry's pull limit is reached. Try again later.": "La limite de téléchargement du registre est atteinte. Réessayez plus tard.",
+  "The image has no version for this server's CPU architecture.": "L'image n'a pas de version pour l'architecture CPU de ce serveur.",
+  "The image's metadata is too large to be installed safely.": "Les métadonnées de l'image sont trop volumineuses pour une installation sûre.",
+  "There is not enough free disk space for this image.": "L'espace disque est insuffisant pour cette image.",
+  "Downloading the image took too long.": "Le téléchargement de l'image a pris trop de temps.",
+  "Images can only be installed from %s.": "Les images ne peuvent être installées que depuis %s.",
+  "Images pinned by digest are not supported yet. Use a tag.": "Les images épinglées par digest ne sont pas encore prises en charge. Utilisez un tag.",
+  "This name is reserved for images built on this server.": "Ce nom est réservé aux images construites sur ce serveur.",
+  "This is not a valid image name.": "Ce n'est pas un nom d'image valide."
 }
