@@ -108,6 +108,7 @@ func (d *DNS) Start() {
 		active := d.active // stopped mid-detection → don't spawn
 		d.spawnable = active
 		d.mu.Unlock()
+		d.settleNameservers()
 		if active {
 			d.proc.Ensure()
 		}

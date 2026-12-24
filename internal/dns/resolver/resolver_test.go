@@ -265,3 +265,49 @@ func TestNoDataCarriesSOA(t *testing.T) {
 		t.Fatalf("NODATA authority is %T, want SOA", resp.Ns[0])
 	}
 }
+
+// TestConfiguredNameservers: the zone's own setting names the NS set and its
+// addresses, and a renamed host keeps answering until the registrar follows.
+func TestConfiguredNameservers(t *testing.T) {
+	r := NewResolver()
+	r.UpdateConfig(config.Config{
+		IPs: config.IPConfig{
+			Primary: "203.0.113.9",
+			IPv4:    []config.IPEntry{{Address: "203.0.113.9", Public: true}},
+			IPv6:    []config.IPEntry{{Address: "2001:db8::9", Public: true}},
+		},
+		Zones: map[string]config.Zone{"example.com": {Nameservers: &config.Nameservers{
+			Hosts: []config.Nameserver{
+				{Label: "dns1", Auto: "203.0.113.10"},
+				{Label: "dns2", IP: "2001:db8::10", Auto: "203.0.113.10"},
+			},
+			Retired: []config.Nameserver{{Label: "ns1", IP: "203.0.113.11"}},
+		}}},
+	})
+
+	resp, _ := ask(t, r, udpPeer, "example.com", dns.TypeNS, 1232)
+	if got := strings.Join(nsTargets(resp.Answer), ","); got != "dns1.example.com.,dns2.example.com." {
+		t.Fatalf("NS = %s", got)
+	}
+	for host, want := range map[string][2]string{
+		"dns1.example.com": {"203.0.113.10", "2001:db8::9"},
+		"dns2.example.com": {"", "2001:db8::10"},
+		"ns1.example.com":  {"203.0.113.11", ""},
+	} {
+		var got [2]string
+		resp, _ := ask(t, r, udpPeer, host, dns.TypeA, 0)
+		if len(resp.Answer) == 1 {
+			got[0] = resp.Answer[0].(*dns.A).A.String()
+		}
+		resp, _ = ask(t, r, udpPeer, host, dns.TypeAAAA, 0)
+		if len(resp.Answer) == 1 {
+			got[1] = resp.Answer[0].(*dns.AAAA).AAAA.String()
+		}
+		if got != want || resp.Rcode != dns.RcodeSuccess {
+			t.Errorf("%s = %v (%s), want %v", host, got, dns.RcodeToString[resp.Rcode], want)
+		}
+	}
+	if resp, _ := ask(t, r, udpPeer, "ns2.example.com", dns.TypeA, 0); resp.Rcode != dns.RcodeNameError {
+		t.Errorf("ns2 was never a host of this zone: %s", dns.RcodeToString[resp.Rcode])
+	}
+}

@@ -300,6 +300,8 @@ type fakeDNS struct {
 	mu      sync.Mutex
 	records []map[string]any
 	deletes []map[string]any
+
+	nameservers [][]any
 }
 
 func (f *fakeDNS) Record(args ...map[string]any) {
@@ -316,6 +318,13 @@ func (f *fakeDNS) Delete(args ...map[string]any) {
 
 func (f *fakeDNS) List(domainArg any) api.Result {
 	return api.Res(true, json.RawMessage(`{"zones":1}`))
+}
+
+func (f *fakeDNS) SetNameservers(domainArg, hostsArg any) api.Result {
+	f.mu.Lock()
+	f.nameservers = append(f.nameservers, []any{domainArg, hostsArg})
+	f.mu.Unlock()
+	return api.Res(false, "refused", map[string]any{"code": "taken"})
 }
 
 type fakeDomain struct{}
@@ -675,6 +684,34 @@ func TestTaskIntervals(t *testing.T) {
 	msg := fx.cloud.next(t)
 	if msg["type"] != "app.stats" {
 		t.Fatalf("expected app.stats push, got %v", msg["type"])
+	}
+}
+
+func TestSetNameserversCommand(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.cloud.send(t, jscanon.Obj{
+		{K: "id", V: "req-ns"},
+		{K: "type", V: "command"},
+		{K: "data", V: map[string]any{
+			"action":  "dns.ns.set",
+			"payload": map[string]any{"domain": "x.test", "hosts": []any{map[string]any{"label": "a"}}},
+		}},
+		{K: "timestamp", V: time.Now().Unix()},
+	})
+	data, _ := fx.cloud.next(t)["data"].(map[string]any)
+	detail, _ := data["data"].(map[string]any)
+	if data["success"] != false || data["message"] != "refused" || detail["code"] != "taken" {
+		t.Fatalf("response = %v", data)
+	}
+	if next := fx.cloud.next(t); next["type"] != "dns.list" {
+		t.Fatalf("expected dns.list trigger, got %v", next["type"])
+	}
+	fx.dns.mu.Lock()
+	defer fx.dns.mu.Unlock()
+	if len(fx.dns.nameservers) != 1 || fx.dns.nameservers[0][0] != "x.test" {
+		t.Errorf("calls = %v", fx.dns.nameservers)
 	}
 }
 
@@ -1663,7 +1700,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"snapshot.restore.preview", "snapshot.restore",
 		"app.image.set", "app.rollback",
 		"analytics.config", "analytics.batch", "analytics.ack",
-		"app.source.fetch",
+		"app.source.fetch", "dns.ns.set",
 	}
 	if len(fx.h.order) != len(want) {
 		t.Fatalf("command table has %d entries, want %d\n%v", len(fx.h.order), len(want), fx.h.order)

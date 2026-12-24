@@ -84,7 +84,7 @@ func (r *Resolver) UpdateConfig(cfg config.Config) {
 				zd.wildcards[name[2:]] = name
 			}
 		}
-		addDefaultNameservers(zd)
+		addNameservers(zd, zone.Nameservers)
 
 		newZones[zd.domain] = zd
 	}
@@ -97,29 +97,52 @@ func (r *Resolver) UpdateConfig(cfg config.Config) {
 	log.Printf("[DNS] Config updated: %d zones loaded", len(newZones))
 }
 
-// defaultNameservers are the in-zone hosts a zone is delegated to when its
-// records name none: ns1 is also the SOA primary the control plane writes.
-var defaultNameservers = [...]string{"ns1", "ns2"}
-
-// addDefaultNameservers makes a zone answer for the delegation its registrar
-// holds. Resolvers that check the child side (many ISP resolvers do) ask the
-// zone itself for ns1/ns2.<zone>; an NXDOMAIN there marks the server lame and
+// addNameservers makes a zone answer for the delegation its registrar holds.
+// Resolvers that check the child side (many ISP resolvers do) ask the zone
+// itself for its nameserver hosts; an NXDOMAIN there marks the server lame and
 // every name in the zone stops resolving through them. Operator NS records
 // win, and a host that already has an address or CNAME is left alone.
-func addDefaultNameservers(zd *zoneData) {
+func addNameservers(zd *zoneData, ns *config.Nameservers) {
 	apex := recordKey{name: zd.domain, rtype: "NS"}
 	if len(zd.records[apex]) > 0 {
 		return
 	}
-	for _, label := range defaultNameservers {
-		host := label + "." + zd.domain
-		zd.records[apex] = append(zd.records[apex], config.Record{Name: zd.domain, Type: "NS", Value: host})
-		if zd.hasAddress(host) {
-			continue
+	if ns == nil || len(ns.Hosts) == 0 {
+		ns = &config.Nameservers{}
+		for _, label := range config.DefaultNameserverLabels {
+			ns.Hosts = append(ns.Hosts, config.Nameserver{Label: label})
 		}
-		zd.names[host] = struct{}{}
-		zd.records[recordKey{name: host, rtype: "A"}] = []config.Record{{Name: host, Type: "A"}}
-		zd.records[recordKey{name: host, rtype: "AAAA"}] = []config.Record{{Name: host, Type: "AAAA"}}
+	}
+	for _, host := range ns.Hosts {
+		name := strings.ToLower(host.Label) + "." + zd.domain
+		zd.records[apex] = append(zd.records[apex], config.Record{Name: zd.domain, Type: "NS", Value: name})
+		zd.addNameserverAddress(name, host)
+	}
+	for _, host := range ns.Retired {
+		zd.addNameserverAddress(strings.ToLower(host.Label)+"."+zd.domain, host)
+	}
+}
+
+// addNameserverAddress serves an address the operator chose alone. An
+// automatic IPv4 host also answers with the server's IPv6, which makes the
+// zone reachable for IPv6-only resolvers. An empty value is filled in per
+// query from the detected addresses.
+func (zd *zoneData) addNameserverAddress(name string, host config.Nameserver) {
+	if zd.hasAddress(name) {
+		return
+	}
+	zd.names[name] = struct{}{}
+	add := func(rtype, value string) {
+		zd.records[recordKey{name: name, rtype: rtype}] = []config.Record{{Name: name, Type: rtype, Value: value}}
+	}
+	address := host.Address()
+	if strings.Contains(address, ":") {
+		add("AAAA", address)
+		return
+	}
+	add("A", address)
+	if host.IP == "" {
+		add("AAAA", "")
 	}
 }
 

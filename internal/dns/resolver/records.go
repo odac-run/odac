@@ -30,7 +30,7 @@ func (r *Resolver) processA(msg *dns.Msg, zone *zoneData, qName, fqdn string, ip
 
 		// Replace loopback with the server's public IP (PTR-aware)
 		if address == "127.0.0.1" || address == "" {
-			resolved := resolveIPByPTR(qName, "ipv4", ips)
+			resolved := ips.AddressFor(qName, "ipv4")
 			if resolved != "" {
 				address = resolved
 			}
@@ -66,7 +66,7 @@ func (r *Resolver) processAAAA(msg *dns.Msg, zone *zoneData, qName, fqdn string,
 
 		// Resolve to server's public IPv6 if value is a placeholder
 		if address == "::1" || address == "" {
-			resolved := resolveIPByPTR(qName, "ipv6", ips)
+			resolved := ips.AddressFor(qName, "ipv6")
 			if resolved != "" {
 				address = resolved
 			}
@@ -305,51 +305,4 @@ func (r *Resolver) addDefaultCAARecords(msg *dns.Msg, fqdn string) {
 			Value: "letsencrypt.org",
 		},
 	)
-}
-
-// resolveIPByPTR resolves an IP address by matching PTR records to the
-// given domain. Priority: exact PTR match → subdomain match → first public IP.
-// Mirrors Node.js DNS.js #resolveIPByPTR() behavior.
-func resolveIPByPTR(domain, ipType string, ips config.IPConfig) string {
-	var ipList []config.IPEntry
-	if ipType == "ipv6" {
-		ipList = ips.IPv6
-	} else {
-		ipList = ips.IPv4
-	}
-
-	// Find first public IP as default
-	var defaultIP string
-	for _, entry := range ipList {
-		if entry.Public {
-			defaultIP = entry.Address
-			break
-		}
-	}
-
-	// Fallback to primary IP for IPv4
-	if defaultIP == "" && ipType == "ipv4" {
-		defaultIP = ips.Primary
-	}
-
-	// Try PTR-based resolution
-	domainLower := strings.ToLower(domain)
-	for _, entry := range ipList {
-		if entry.PTR == "" {
-			continue
-		}
-		ptrLower := strings.ToLower(entry.PTR)
-
-		// Exact match
-		if ptrLower == domainLower {
-			return entry.Address
-		}
-
-		// Subdomain match (PTR is subdomain of query, or query is subdomain of PTR's root)
-		if strings.HasSuffix(domainLower, "."+ptrLower) || strings.HasSuffix(ptrLower, "."+domainLower) {
-			return entry.Address
-		}
-	}
-
-	return defaultIP
 }

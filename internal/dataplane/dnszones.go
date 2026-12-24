@@ -214,7 +214,8 @@ func (d *DNS) Delete(args ...map[string]any) {
 
 // List ports DNS.list(domain): a deep copy of all zones with dynamic
 // (empty-value) A/AAAA records resolved to the detected addresses,
-// optionally filtered to one domain's records.
+// optionally filtered to one domain's records. A zone's stored nameserver
+// setting is replaced by its nameserverReport.
 func (d *DNS) List(domainArg any) api.Result {
 	domain := ""
 	if s, ok := domainArg.(string); ok {
@@ -233,17 +234,14 @@ func (d *DNS) List(domainArg any) api.Result {
 		}
 	})
 
-	_, v6, primary := d.IPInfo()
+	v4, v6, primary := d.IPInfo()
 	ipv6 := firstIPv6(v6)
-	for _, z := range zones {
+	for name, z := range zones {
 		zm, _ := z.(map[string]any)
 		if zm == nil {
 			continue
 		}
-		records, ok := zm["records"].([]any)
-		if !ok {
-			continue
-		}
+		records, _ := zm["records"].([]any)
 		for _, r := range records {
 			rm, _ := r.(map[string]any)
 			if rm == nil {
@@ -255,6 +253,7 @@ func (d *DNS) List(domainArg any) api.Result {
 				rm["value"] = ipv6
 			}
 		}
+		zm["ns"] = nameserverReport(name, zm, ipConfig(v4, v6, primary))
 	}
 
 	if domain != "" {
@@ -332,6 +331,7 @@ func (d *DNS) newZone(zoneDomain string) map[string]any {
 	dateStr := d.now().UTC().Format("20060102")
 	serial, _ := strconv.ParseFloat(dateStr+"01", 64)
 	return map[string]any{
+		"ns": d.newNameservers(zoneDomain),
 		"soa": map[string]any{
 			"email":   "hostmaster." + zoneDomain,
 			"expire":  float64(604800),
