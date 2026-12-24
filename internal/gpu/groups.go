@@ -11,6 +11,10 @@ import (
 // devRoot is a test seam over the device tree.
 var devRoot = "/dev"
 
+// nodeGID is a test seam over device node ownership: only root can create
+// files owned by an arbitrary group.
+var nodeGID = deviceGID
+
 // groupFileCandidates mirrors the layering sysinfo uses for os-release: an
 // explicit host bind mount, the pid-host path, then this container's own
 // file. ODAC usually runs containerised, where /etc/group is the image's and
@@ -32,7 +36,7 @@ var renderGroupNames = []string{"render", "video"}
 func RenderGroups() []string {
 	seen := map[int]bool{}
 	for _, path := range renderNodePaths() {
-		if gid, ok := deviceGID(path); ok && gid > 0 {
+		if gid, ok := nodeGID(path); ok && gid > 0 {
 			seen[gid] = true
 		}
 	}
