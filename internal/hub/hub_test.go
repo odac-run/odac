@@ -302,6 +302,7 @@ type fakeDNS struct {
 	deletes []map[string]any
 
 	nameservers [][]any
+	nsChecks    []any
 }
 
 func (f *fakeDNS) Record(args ...map[string]any) {
@@ -325,6 +326,13 @@ func (f *fakeDNS) SetNameservers(domainArg, hostsArg any) api.Result {
 	f.nameservers = append(f.nameservers, []any{domainArg, hostsArg})
 	f.mu.Unlock()
 	return api.Res(false, "refused", map[string]any{"code": "taken"})
+}
+
+func (f *fakeDNS) CheckNameservers(domainArg any) api.Result {
+	f.mu.Lock()
+	f.nsChecks = append(f.nsChecks, domainArg)
+	f.mu.Unlock()
+	return api.Res(true, "", map[string]any{"domain": domainArg, "hosts": []any{}})
 }
 
 type fakeDomain struct{}
@@ -712,6 +720,39 @@ func TestSetNameserversCommand(t *testing.T) {
 	defer fx.dns.mu.Unlock()
 	if len(fx.dns.nameservers) != 1 || fx.dns.nameservers[0][0] != "x.test" {
 		t.Errorf("calls = %v", fx.dns.nameservers)
+	}
+}
+
+func TestCheckNameserversCommand(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.cloud.send(t, jscanon.Obj{
+		{K: "id", V: "req-nscheck"},
+		{K: "type", V: "command"},
+		{K: "data", V: map[string]any{
+			"action":  "dns.ns.check",
+			"payload": map[string]any{"domain": "example.com"},
+		}},
+		{K: "timestamp", V: time.Now().Unix()},
+	})
+	resp := fx.cloud.next(t)
+	if resp["type"] != "command.response" {
+		t.Fatalf("expected command.response, got %v", resp["type"])
+	}
+	data, _ := resp["data"].(map[string]any)
+	if data["id"] != "req-nscheck" || data["success"] != true {
+		t.Fatalf("bad response data: %v", data)
+	}
+	payload, _ := data["data"].(map[string]any)
+	if payload["domain"] != "example.com" {
+		t.Fatalf("payload = %v", payload)
+	}
+	fx.cloud.expectNone(t, 150*time.Millisecond)
+	fx.dns.mu.Lock()
+	defer fx.dns.mu.Unlock()
+	if len(fx.dns.nsChecks) != 1 || fx.dns.nsChecks[0] != "example.com" {
+		t.Errorf("checks = %v", fx.dns.nsChecks)
 	}
 }
 
@@ -1700,7 +1741,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"snapshot.restore.preview", "snapshot.restore",
 		"app.image.set", "app.rollback",
 		"analytics.config", "analytics.batch", "analytics.ack",
-		"app.source.fetch", "dns.ns.set",
+		"app.source.fetch", "dns.ns.set", "dns.ns.check",
 	}
 	if len(fx.h.order) != len(want) {
 		t.Fatalf("command table has %d entries, want %d\n%v", len(fx.h.order), len(want), fx.h.order)

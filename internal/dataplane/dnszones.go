@@ -376,6 +376,7 @@ func (d *DNS) updateSOASerial(dnsCfg map[string]any, domain string) {
 // synchronously (SaveDirty, not ForceSave: every save fsyncs, and only the
 // dns module changed), then the push runs in the background.
 func (d *DNS) persistAndSync() {
+	d.invalidateNSCheckCache()
 	if err := d.cfg.SaveDirty(); err != nil {
 		d.log.Error(fmt.Sprintf("Failed to persist config: %s", err))
 	}

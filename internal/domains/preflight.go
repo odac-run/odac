@@ -22,6 +22,7 @@ import (
 	"github.com/miekg/dns"
 
 	"odac/internal/config"
+	"odac/internal/dnsquery"
 	"odac/internal/netutil"
 )
 
@@ -215,69 +216,19 @@ type verdict struct {
 const (
 	preflightTimeout     = 30 * time.Second // one whole probe, all names included
 	preflightHTTPTimeout = 8 * time.Second  // one request, redirects included
-	preflightDNSTimeout  = 3 * time.Second  // one query
 	preflightParallel    = 8                // names probed at once
 	preflightMaxAddrs    = 8                // addresses tried per name
 	preflightHTTPTries   = 3                // a balancer may pick another origin first
 	preflightRedirects   = 10               // Let's Encrypt's own limit
 	preflightBody        = 4 << 10
-	preflightQuorum      = 2 // resolvers that must agree before DNS says no
 	preflightUserAgent   = "ODAC-SSL-Preflight"
 
 	acmeHTTPPath  = "/.well-known/acme-challenge/"
 	acmeTXTPrefix = "_acme-challenge."
 )
 
-// defaultResolvers are independent public resolvers. The host's own resolver is
-// not used because it may see an internal view of the zone.
-var defaultResolvers = []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"}
-
-// preflightResolvers returns the resolvers to ask: ODAC_SSL_RESOLVERS, a comma
-// separated list of addresses with an optional port, or defaultResolvers.
-func preflightResolvers() []string {
-	var out []string
-	for _, item := range strings.Split(os.Getenv("ODAC_SSL_RESOLVERS"), ",") {
-		item = strings.TrimSpace(item)
-		if addr, err := netip.ParseAddr(item); err == nil {
-			out = append(out, netip.AddrPortFrom(addr, 53).String())
-		} else if ap, err := netip.ParseAddrPort(item); err == nil {
-			out = append(out, ap.String())
-		}
-	}
-	if len(out) == 0 {
-		return append(out, defaultResolvers...)
-	}
-	return out
-}
-
-// dnsExchanger sends one query to one resolver.
-type dnsExchanger interface {
-	Exchange(ctx context.Context, server string, m *dns.Msg) (*dns.Msg, error)
-}
-
 // dialFunc opens a connection to an ip:port the preflight has already vetted.
 type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
-
-// netExchanger is the real dnsExchanger: UDP, then TCP for a truncated answer.
-type netExchanger struct{}
-
-func (netExchanger) Exchange(ctx context.Context, server string, m *dns.Msg) (*dns.Msg, error) {
-	var lastErr error
-	for range 2 { // one lost datagram must not read as a silent resolver
-		in, _, err := (&dns.Client{Timeout: preflightDNSTimeout}).ExchangeContext(ctx, m, server)
-		if err == nil && in.Truncated {
-			in, _, err = (&dns.Client{Net: "tcp", Timeout: preflightDNSTimeout}).ExchangeContext(ctx, m, server)
-		}
-		if err == nil {
-			return in, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	return nil, lastErr
-}
 
 // preflight holds the probe's collaborators.
 type preflight struct {
@@ -285,7 +236,7 @@ type preflight struct {
 	dns       DNSService
 	proxy     ProxyService
 	resolvers []string
-	exchange  dnsExchanger
+	exchange  dnsquery.Exchanger
 	dial      dialFunc
 	retryWait time.Duration
 }
@@ -295,8 +246,8 @@ func newPreflight(cfg *config.Store, dnsSvc DNSService, proxy ProxyService) *pre
 		cfg:       cfg,
 		dns:       dnsSvc,
 		proxy:     proxy,
-		resolvers: preflightResolvers(),
-		exchange:  netExchanger{},
+		resolvers: dnsquery.Resolvers(),
+		exchange:  dnsquery.Net{},
 		dial:      (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		retryWait: time.Second,
 	}
@@ -625,47 +576,13 @@ func (p *preflight) ownAddrs() map[netip.Addr]bool {
 
 // ─── DNS ────────────────────────────────────────────────────────────────
 
-// lookup is one resolver's answer to one question.
-type lookup struct {
-	answered bool // a definite answer, SERVFAIL included
-	servfail bool
-	rrs      []dns.RR
+// ask puts one question to every resolver at once.
+func (p *preflight) ask(ctx context.Context, name string, qtype uint16) []dnsquery.Answer {
+	return dnsquery.Ask(ctx, p.exchange, p.resolvers, name, qtype)
 }
 
-// ask puts one question to every resolver at once. SERVFAIL counts as an
-// answer: the resolver is alive and could not get one from the zone's own
-// nameservers, which is what a delegation to a closed port looks like.
-func (p *preflight) ask(ctx context.Context, name string, qtype uint16) []lookup {
-	out := make([]lookup, len(p.resolvers))
-	var wg sync.WaitGroup
-	for i, server := range p.resolvers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			m := new(dns.Msg)
-			m.SetQuestion(dns.Fqdn(name), qtype)
-			m.SetEdns0(1232, false)
-			in, err := p.exchange.Exchange(ctx, server, m)
-			if err != nil || in == nil {
-				return
-			}
-			switch in.Rcode {
-			case dns.RcodeSuccess, dns.RcodeNameError:
-				out[i] = lookup{answered: true, rrs: in.Answer}
-			case dns.RcodeServerFailure:
-				out[i] = lookup{answered: true, servfail: true}
-			}
-		}()
-	}
-	wg.Wait()
-	return out
-}
-
-// quorum is how many resolvers must agree on a negative answer. An operator who
-// configured a single one has chosen to trust it.
-func (p *preflight) quorum() int {
-	return min(preflightQuorum, len(p.resolvers))
-}
+// quorum is how many resolvers must agree on a negative answer.
+func (p *preflight) quorum() int { return dnsquery.Quorum(p.resolvers) }
 
 // publicAddrs resolves name through public DNS. Without an address to try, the
 // verdict says whether that is certain.
@@ -677,7 +594,7 @@ func (p *preflight) publicAddrs(ctx context.Context, name string, own map[netip.
 		return nil, verdict{reach: reachUnknown, reason: "it leads to a private address"}
 	}
 
-	var v4, v6 []lookup
+	var v4, v6 []dnsquery.Answer
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() { defer wg.Done(); v4 = p.ask(ctx, name, dns.TypeA) }()
@@ -687,9 +604,9 @@ func (p *preflight) publicAddrs(ctx context.Context, name string, own map[netip.
 	var public []netip.Addr
 	seen := map[netip.Addr]bool{}
 	private, internal := "", false
-	for _, set := range [][]lookup{v4, v6} {
+	for _, set := range [][]dnsquery.Answer{v4, v6} {
 		for _, l := range set {
-			for _, rr := range l.rrs {
+			for _, rr := range l.RRs {
 				var ip net.IP
 				switch rec := rr.(type) {
 				case *dns.A:
@@ -726,9 +643,9 @@ func (p *preflight) publicAddrs(ctx context.Context, name string, own map[netip.
 
 	negative, servfail := 0, 0
 	for i := range v4 {
-		if v4[i].answered && v6[i].answered {
+		if v4[i].Answered && v6[i].Answered {
 			negative++
-			if v4[i].servfail || v6[i].servfail {
+			if v4[i].Servfail || v6[i].Servfail {
 				servfail++
 			}
 		}
@@ -752,14 +669,14 @@ func (p *preflight) txtName(ctx context.Context, base, value string, zoned bool)
 
 	negative, servfail := 0, 0
 	for _, l := range answers {
-		if !l.answered {
+		if !l.Answered {
 			continue
 		}
 		negative++
-		if l.servfail {
+		if l.Servfail {
 			servfail++
 		}
-		for _, rr := range l.rrs {
+		for _, rr := range l.RRs {
 			if txt, ok := rr.(*dns.TXT); ok && strings.Join(txt.Txt, "") == value {
 				return verdict{reach: reachYes}
 			}

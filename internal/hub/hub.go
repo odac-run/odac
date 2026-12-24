@@ -72,6 +72,7 @@ type DNSService interface {
 	Delete(args ...map[string]any)
 	List(domainArg any) api.Result
 	SetNameservers(domainArg, hostsArg any) api.Result
+	CheckNameservers(domainArg any) api.Result
 }
 
 // DomainService is the slice of domains.Domain the command table calls.
@@ -1167,6 +1168,11 @@ func (h *Hub) buildCommands() {
 			return h.deps.DNS.SetNameservers(m["domain"], m["hosts"]), nil
 		},
 		triggers: []string{"dns.list"},
+	})
+	h.register("dns.ns.check", &command{
+		fn: func(p any) (any, error) {
+			return h.deps.DNS.CheckNameservers(pmap(p)["domain"]), nil
+		},
 	})
 }
 
