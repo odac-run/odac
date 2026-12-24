@@ -243,7 +243,7 @@ type Options struct {
 // Connect builds a Client over the real Docker engine (env-configured, API
 // version negotiated) and probes availability once.
 func Connect(opts Options) (*Client, error) {
-	api, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	api, err := newEngineAPI()
 	if err != nil {
 		return nil, err
 	}
@@ -1149,8 +1149,8 @@ func (c *Client) GetEnv(name string) map[string]string {
 	return env
 }
 
-// GetImageExposedPorts returns the numeric ports of the image's EXPOSE
-// metadata (empty on errors).
+// GetImageExposedPorts returns the TCP ports of the image's EXPOSE metadata,
+// the likeliest HTTP port first (empty on errors).
 func (c *Client) GetImageExposedPorts(imageName string) []int {
 	if !c.available {
 		return nil
@@ -1165,20 +1165,11 @@ func (c *Client) GetImageExposedPorts(imageName string) []int {
 	if data.Config == nil {
 		return nil
 	}
-	var out []int
-	keys := make([]string, 0, len(data.Config.ExposedPorts))
+	set := make(nat.PortSet, len(data.Config.ExposedPorts))
 	for p := range data.Config.ExposedPorts {
-		keys = append(keys, string(p))
+		set[nat.Port(p)] = struct{}{}
 	}
-	sort.Strings(keys)
-	for _, p := range keys {
-		numPart, _, _ := strings.Cut(p, "/")
-		var n int
-		if _, err := fmt.Sscanf(numPart, "%d", &n); err == nil {
-			out = append(out, n)
-		}
-	}
-	return out
+	return declaredPorts(set)
 }
 
 // Status is Container.getStatus's shape.

@@ -67,6 +67,8 @@ type Docker interface {
 	SetNetworks(name string, networks []string) docker.SetNetworksResult
 	EnsureNetworks(names []string) error
 	EnsureImage(imageName string, logw io.Writer) error
+	InstallImage(ref string, opts docker.InstallOptions) (docker.InstalledImage, error)
+	SeedVolumes(app, ref string, mounts []docker.Mount) error
 	PullImage(ctx context.Context, ref string, force bool) error
 	ImageMeta(ref string) (docker.ImageMeta, error)
 	TagImage(source, target string) error

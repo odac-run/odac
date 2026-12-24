@@ -185,6 +185,8 @@ func (m *Manager) Create(caller api.Caller, config any) *api.Result {
 		return m.createFromGit(caller, cfg)
 	case typeUpload:
 		return m.createFromUpload(caller, cfg)
+	case typeImage:
+		return m.createFromImage(caller, cfg)
 	case "template":
 		return m.createFromTemplatePayload(caller, cfg)
 	default:

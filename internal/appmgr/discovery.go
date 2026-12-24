@@ -170,10 +170,23 @@ func (m *Manager) pollForPort(id any, containerName string, expectedPort int) {
 	}
 }
 
+// probeTransport carries the probes: one connection per request, straight to
+// the container, and little room for what it answers.
+var probeTransport = &http.Transport{
+	DisableKeepAlives:      true,
+	DisableCompression:     true,
+	MaxResponseHeaderBytes: 64 << 10,
+}
+
 // realHTTPProbe is the default httpProbe: one request to ip:port, any HTTP
-// response (even 4xx/5xx) confirms the port speaks HTTP.
+// response (even 4xx/5xx) confirms the port speaks HTTP. A redirect is such
+// a response and is not followed.
 func realHTTPProbe(ip string, port int, timeout time.Duration, method string) bool {
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{
+		Timeout:       timeout,
+		Transport:     probeTransport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	req, err := http.NewRequest(method, "http://"+ip+":"+strconv.Itoa(port)+"/", nil)
 	if err != nil {
 		return false
@@ -186,8 +199,30 @@ func realHTTPProbe(ip string, port int, timeout time.Duration, method string) bo
 	return true
 }
 
+// maxProbePorts bounds how many ports one detection probes, each on its own
+// goroutine and connection: how many a container listens on is its choice.
+const maxProbePorts = 32
+
+// probeCandidates keeps at most maxProbePorts of list, well-known HTTP ports
+// before the rest, otherwise in the order given.
+func probeCandidates(list []int) []int {
+	if len(list) <= maxProbePorts {
+		return list
+	}
+	out := make([]int, 0, maxProbePorts)
+	for _, known := range []bool{true, false} {
+		for _, p := range list {
+			if len(out) < maxProbePorts && containsInt(wellKnownHTTP, p) == known {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 // detectHTTPPort ports #detectHttpPort: parallel HEAD probes. 0 = none found.
 func (m *Manager) detectHTTPPort(ip string, portList []int) int {
+	portList = probeCandidates(portList)
 	results := make([]bool, len(portList))
 	done := make(chan int, len(portList))
 
@@ -318,7 +353,9 @@ func pickPort(list []int, wellKnown []int) int {
 	return list[0]
 }
 
+// joinInts renders ports for a log line, cut like the probe's own list.
 func joinInts(list []int) string {
+	list = list[:min(len(list), maxProbePorts)]
 	parts := make([]string, len(list))
 	for i, p := range list {
 		parts[i] = strconv.Itoa(p)

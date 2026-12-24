@@ -335,6 +335,9 @@ func (m *Manager) runContainer(id any, containerName, image string, logCtrl *app
 		networks              []string
 		kernel                *kernel.Spec
 		resources             *resources.Spec
+		// unvetted marks an app installed from an image by name, install
+		// its first start (see image_install.go).
+		unvetted, install bool
 	}
 	var s snap
 	found := false
@@ -373,6 +376,9 @@ func (m *Manager) runContainer(id any, containerName, image string, logCtrl *app
 			s.apiPerms = app["api"]
 		}
 		s.published = publishedPorts(app)
+		s.unvetted = app[originKey] == originImage
+		_, hasVolumes := app["volumes"]
+		s.install = s.unvetted && !hasVolumes
 	})
 	if !found {
 		return errors.New("app not found")
@@ -389,7 +395,18 @@ func (m *Manager) runContainer(id any, containerName, image string, logCtrl *app
 	if logCtrl != nil {
 		pullLog = logCtrl
 	}
-	if err := m.deps.Docker.EnsureImage(s.image, pullLog); err != nil {
+	if s.unvetted {
+		volumes, err := m.prepareUnvettedImage(id, s.identity, s.image, s.install, pullLog)
+		if err != nil {
+			if image == "" {
+				m.stopRetrying(id, s.install, err)
+			}
+			return err
+		}
+		if s.install {
+			s.volumes = volumes
+		}
+	} else if err := m.deps.Docker.EnsureImage(s.image, pullLog); err != nil {
 		return err
 	}
 

@@ -83,6 +83,14 @@ type fakeDocker struct {
 
 	containers []docker.ContainerInfo
 
+	// Image install seams (image_install_test.go).
+	installs    []installCall
+	installed   docker.InstalledImage
+	installErr  error
+	installHook func()
+	seeded      [][]docker.Mount
+	seedErr     error
+
 	networksResult docker.SetNetworksResult
 	networksCalls  [][]string // SetNetworks targets, name first
 	ensuredNets    [][]string
@@ -347,6 +355,25 @@ func (f *fakeDocker) EnsureNetworks(names []string) error {
 }
 
 func (f *fakeDocker) EnsureImage(string, io.Writer) error { return nil }
+
+func (f *fakeDocker) InstallImage(ref string, opts docker.InstallOptions) (docker.InstalledImage, error) {
+	f.mu.Lock()
+	f.installs = append(f.installs, installCall{ref: ref, fresh: opts.Fresh, shared: opts.Shared})
+	hook := f.installHook
+	info, err := f.installed, f.installErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return info, err
+}
+
+func (f *fakeDocker) SeedVolumes(_, _ string, mounts []docker.Mount) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seeded = append(f.seeded, mounts)
+	return f.seedErr
+}
 
 func (f *fakeDocker) StatPathIsDir(name, containerPath string) (bool, bool) {
 	f.mu.Lock()

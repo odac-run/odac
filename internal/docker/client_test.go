@@ -998,10 +998,10 @@ func TestGetImageExposedPorts(t *testing.T) {
 	f := newFakeAPI()
 	c := newTestClient(t, f)
 	f.images["img"] = image.InspectResponse{
-		Config: exposedConfig("3000/tcp", "53/udp", "bogus/tcp"),
+		Config: exposedConfig("9000/tcp", "443/tcp", "3000/tcp", "80/tcp", "53/udp", "bogus/tcp", "0/tcp", "70000/tcp", "1.5/tcp"),
 	}
 	got := c.GetImageExposedPorts("img")
-	if !reflect.DeepEqual(got, []int{3000, 53}) {
+	if !reflect.DeepEqual(got, []int{80, 3000, 443, 9000}) {
 		t.Errorf("exposed = %v", got)
 	}
 	if got := c.GetImageExposedPorts("none"); len(got) != 0 {

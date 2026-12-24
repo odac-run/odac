@@ -3,16 +3,44 @@ package docker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/pkg/stdcopy"
 )
 
+const (
+	execTimeout   = 10 * time.Second
+	maxExecOutput = 1 << 20
+)
+
+var errExecOutput = errors.New("the command printed too much")
+
+// execBuffer keeps the first limit bytes and fails the write past them.
+type execBuffer struct {
+	bytes.Buffer
+	limit int
+	full  bool
+}
+
+func (b *execBuffer) Write(p []byte) (int, error) {
+	if room := b.limit - b.Len(); len(p) > room {
+		b.full = true
+		n, _ := b.Buffer.Write(p[:room])
+		return n, errExecOutput
+	}
+	return b.Buffer.Write(p)
+}
+
 // ExecInContainer ports Container.execInContainer: runs `sh -c command`
 // inside the running container and returns its stdout.
+//
+// The shell and the command are the image's own programs, so what they print
+// and how long they take is bounded: output past maxExecOutput is cut.
 //
 // SECURITY: command MUST be a hardcoded literal string — never pass
 // user-controlled input. All current callers use static strings (the
@@ -22,7 +50,8 @@ func (c *Client) ExecInContainer(name, command string) (string, error) {
 	if !c.available {
 		return "", fmt.Errorf("Docker not available")
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	defer cancel()
 
 	wrap := func(err error) error {
 		return fmt.Errorf("Failed to exec command in %s: %s", name, err.Error())
@@ -46,9 +75,15 @@ func (c *Client) ExecInContainer(name, command string) (string, error) {
 		return "", wrap(err)
 	}
 	defer resp.Close()
+	// The attached stream does not follow ctx.
+	defer context.AfterFunc(ctx, resp.Close)()
 
-	var stdout, stderr bytes.Buffer
-	if _, err := stdcopy.StdCopy(&stdout, &stderr, resp.Reader); err != nil {
+	stdout, stderr := &execBuffer{limit: maxExecOutput}, &execBuffer{limit: maxExecOutput}
+	if _, err := stdcopy.StdCopy(stdout, stderr, resp.Reader); err != nil {
+		if errors.Is(err, errExecOutput) && stdout.full {
+			// The command may still run, so it has no exit code to read.
+			return stdout.String(), nil
+		}
 		return "", wrap(err)
 	}
 
