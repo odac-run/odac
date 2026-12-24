@@ -228,7 +228,7 @@ func (m *Manager) retainBuilds(name, keepID string, fresh bool) {
 		keep = 1
 	} else if m.engineDiskLow() {
 		keep = lowDiskKeptBuilds
-		m.log.Log("Less than %d%% of the Docker disk is free: keeping only the running build of %s", int(lowDiskFraction*100), name)
+		m.log.Log("Less than %d percent of the Docker disk is free: keeping only the running build of %s", int(lowDiskFraction*100), name)
 	}
 	running := ""
 	if st, err := m.deps.Docker.InspectState(name); err == nil {
