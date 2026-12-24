@@ -106,8 +106,8 @@ func (m *Manager) runHeldOn(id any, logCtrl *applog.BuildControl, image string) 
 		err = m.runScript(id)
 	case "container":
 		err = m.runContainer(id, "", image, logCtrl)
-	case "git":
-		err = m.runGitApp(id, "")
+	case typeGit, typeUpload:
+		err = m.runBuiltApp(id, "")
 	}
 
 	if err != nil {
@@ -148,10 +148,11 @@ func publishedPorts(app map[string]any) []map[string]any {
 	return published
 }
 
-// runGitApp ports #runGitApp. containerName overrides the app's own name for
+// runBuiltApp ports #runGitApp: it starts an app on the image ODAC built for
+// it, whatever its source was. containerName overrides the app's own name for
 // Blue-Green green containers ("" = the app itself); the green container is
 // NOT in the working set, so every config effect targets the real app.
-func (m *Manager) runGitApp(id any, containerName string) error {
+func (m *Manager) runBuiltApp(id any, containerName string) error {
 	type snap struct {
 		name, identity, image string
 		dev                   bool
@@ -193,7 +194,9 @@ func (m *Manager) runGitApp(id any, containerName string) error {
 			s.name = containerName
 		}
 		s.image, _ = app["image"].(string)
-		s.dev = app["dev"] == true
+		// Only a clone is kept in the app directory to be mounted; a dev flag
+		// written by hand on any other app must not hide its image's /app.
+		s.dev = app["dev"] == true && app["type"] == typeGit
 		s.privileged, _ = app["privileged"].(string)
 		s.networkMode = toNetworkMode(app["networkMode"])
 		s.isolated = jsTruthy(app["isolated"])

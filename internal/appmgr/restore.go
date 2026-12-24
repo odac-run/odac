@@ -266,6 +266,8 @@ func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, loc
 	case "container":
 	case "git":
 		return nil, errors.New("a git app is built from its repository: create it from there and restore its data in place")
+	case typeUpload:
+		return nil, errors.New("an uploaded app is built from its file: upload it again and restore its data in place")
 	default:
 		return nil, fmt.Errorf("an app of type %q cannot be restored as a new app", typ)
 	}

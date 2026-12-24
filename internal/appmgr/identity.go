@@ -41,7 +41,7 @@ func deployedCommit(head, requested string) string {
 // applyIdentity adds what app.list reports about an app's image and source
 // to a row copied from its record. Every member is present only when it is
 // known, since the Cloud diffs rows by serialization: imageId, imageDigest
-// and imageMeta come from the container's image, runtime and commitSha from
+// and imageMeta come from the container's image, runtime, commitSha and upload from
 // the record (re-validated, because the record can be edited by hand).
 // imageMeta is reported for catalog and registry apps only: a git build's
 // image carries its language base's labels and env, which describe the
@@ -61,10 +61,16 @@ func (m *Manager) applyIdentity(cp map[string]any, status docker.Status) {
 		}
 	}
 
-	if rt := docker.RuntimeRow(cp["runtime"]); rt != nil && cp["type"] == "git" {
+	if rt := docker.RuntimeRow(cp["runtime"]); rt != nil && builtType(cp["type"]) {
 		cp["runtime"] = rt
 	} else {
 		delete(cp, "runtime")
+	}
+
+	if up := uploadRow(cp[uploadKey]); up != nil && cp["type"] == typeUpload {
+		cp[uploadKey] = up
+	} else {
+		delete(cp, uploadKey)
 	}
 
 	sha, _ := cp["commitSha"].(string)

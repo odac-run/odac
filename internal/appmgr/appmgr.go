@@ -152,6 +152,8 @@ type Deps struct {
 	Hub     Hub
 	Domains DomainDeleter
 	GPUHost GPUHost
+	// Sources downloads uploaded archives; nil refuses app.source.fetch.
+	Sources SourceFetcher
 }
 
 // Manager is the App.js singleton.
@@ -194,6 +196,11 @@ type Manager struct {
 	restoring  map[float64]bool          // app ids a restore holds
 	opSeq      uint64                    // processing locks released so far
 	opEnded    map[float64]uint64        // app id -> opSeq at its last release
+
+	// Uploaded sources (upload_source.go).
+	uploadsHeld  map[string]bool // entries of the uploads directory in use
+	fetches      int             // downloads running
+	sourcesSwept time.Time       // last SweepSources started by the pulse
 
 	// Runtime backfill: apps tried this process, failures included, and the
 	// queue its single worker drains.
@@ -264,6 +271,8 @@ func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
 		netFollow:  map[float64]bool{},
 		logStreams: map[string]*runtimeStream{},
 		loggers:    map[string]*applog.Logger{},
+
+		uploadsHeld: map[string]bool{},
 
 		runtimeTried: map[float64]bool{},
 
@@ -354,6 +363,9 @@ func (m *Manager) Check() {
 	}
 	var pulses []pulse
 	var interrupted []float64
+
+	// The first pulse sweeps too, which is the sweep at startup.
+	m.sweepSourcesDue(time.Now())
 
 	if m.deps.Docker.Available() {
 		m.socketSweep.Do(func() { m.spawn(m.SweepProxySockets) })

@@ -57,6 +57,7 @@ type AppService interface {
 	SetPorts(id any, portsPayload []any, payloadOK bool) *api.Result
 	SetVolumes(id any, volumes []any, payloadOK bool) *api.Result
 	Redeploy(payload appmgr.RedeployPayload) *api.Result
+	FetchSource(payload appmgr.SourceFetchPayload) *api.Result
 	SetImage(payload appmgr.ImageSetPayload) appmgr.ImageSetResult
 	Rollback(payload appmgr.RollbackPayload) appmgr.RollbackResult
 	Restart(id any) *api.Result
@@ -917,6 +918,7 @@ func (h *Hub) buildCommands() {
 				Token:      str(m["token"]),
 				Branch:     str(m["branch"]),
 				CommitSha:  str(m["commitSha"]),
+				Source:     str(m["source"]),
 				Runtime:    rt,
 				HasRuntime: hasRuntime,
 			}), nil
@@ -1143,6 +1145,21 @@ func (h *Hub) buildCommands() {
 		triggers: []string{"app.list", "app.stats"},
 	})
 	h.registerAnalytics()
+	// Hub only: the local API has no upload to hand over. It changes no app, so
+	// it triggers nothing. No address is read from the payload, see
+	// internal/hub/AGENTS.md.
+	h.register("app.source.fetch", &command{
+		fn: withApp(func(p any) (any, error) {
+			m := pmap(p)
+			size, _ := m["size"].(float64)
+			return h.deps.App.FetchSource(appmgr.SourceFetchPayload{
+				ID:    str(m["source"]),
+				Token: str(m["token"]),
+				Size:  int64(size),
+				File:  str(m["file"]),
+			}), nil
+		}),
+	})
 }
 
 // registerAnalytics appends the analytics commands (ANALYTICS_PLAN.md §9.5 to

@@ -598,6 +598,9 @@ func TestBackupNamespacesAreClosedToApps(t *testing.T) {
 			t.Errorf("%s is closed but should not be", action)
 		}
 	}
+	if AppMayCall("app.source.fetch") {
+		t.Error("an app token could make the server download an upload")
+	}
 	listed := strings.Join(AppDeniedActions(), ",")
 	if !strings.Contains(listed, "backup.*") || !strings.Contains(listed, "snapshot.*") {
 		t.Errorf("the denied list does not name the closed namespaces: %s", listed)

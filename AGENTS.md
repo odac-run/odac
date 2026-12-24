@@ -20,8 +20,9 @@ Most architectural invariants live next to the code they govern, in a package-le
 | Proxy | `internal/proxy/AGENTS.md` | analytics capture (no blocking, bounded buffers, salt and raw data never leave, panics recovered), linear host resolution, HTTP/3 handover, cache and `ModifyResponse`, `Rewrite` vs `Director`, page cache, verdict cache, early hints, unix socket dial, signed connection headers |
 | Domains / SSL / mTLS | `internal/domains/AGENTS.md` | certificate issuance (preflight, holds, Let's Encrypt limits), client certificate policy, scope, per-host issuers, imports, CA keys, certificate store, app narrowing of mTLS actions |
 | Mail | `internal/mail/AGENTS.md` | raw-first storage, attachments index, write paths, spam screening, TNEF, flags JSON, blob sweeper, outbound queue, `mail.send` narrowing |
-| App manager | `internal/appmgr/AGENTS.md` | Blue-Green/ZDD and host networking, network mode vs isolation, kernel caps, resources, GPU, `app.list` reporting, runtime backfill and overrides, image set and rollback, build tags, networks, config lock and Docker probes, proxy socket dirs |
+| App manager | `internal/appmgr/AGENTS.md` | Blue-Green/ZDD and host networking, network mode vs isolation, kernel caps, resources, GPU, `app.list` reporting, runtime backfill and overrides, image set and rollback, build tags, built and uploaded apps, networks, config lock and Docker probes, proxy socket dirs |
 | Docker / builder | `internal/docker/AGENTS.md` | builder image refresh, build sandbox and git hardening |
+| Uploaded sources | `internal/source/AGENTS.md` | archive unpacking limits and links, what is left out, download checks, edge address |
 | Run directories | `internal/rundir/AGENTS.md` | what `/odac` may hold, control socket placement |
 | Hub link | `internal/hub/AGENTS.md` | unsigned disconnect frames and the 1008 close, plan_suspended backoff, token_invalid credential wipe, relink |
 | API | `internal/api/AGENTS.md` | app API grants, actions closed to app tokens, `app.api` validation. **Read it before adding any API action.** |

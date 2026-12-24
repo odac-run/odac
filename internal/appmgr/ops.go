@@ -303,7 +303,7 @@ func (m *Manager) zddEligible(name string, id float64) bool {
 	return true
 }
 
-// Restart ports App.restart: Blue-Green for git apps with domains, standard
+// Restart ports App.restart: Blue-Green for built apps with domains, standard
 // stop/start otherwise.
 func (m *Manager) Restart(id any) *api.Result {
 	var name, typ string
@@ -323,7 +323,7 @@ func (m *Manager) Restart(id any) *api.Result {
 
 	m.log.Log("Restarting app %s", name)
 
-	if typ == "git" && m.zddEligible(name, idNum) {
+	if builtType(typ) && m.zddEligible(name, idNum) {
 		m.log.Log("ZDD enabled for %s (Has Domains). Executing Blue-Green restart.", name)
 
 		if !m.tryLockProcessing(idNum) {
@@ -336,10 +336,7 @@ func (m *Manager) Restart(id any) *api.Result {
 			operation:   "Restart",
 			setStarting: true,
 			runGreenContainer: func() error {
-				if typ == "git" {
-					return m.runGitApp(idNum, greenName)
-				}
-				return m.runContainer(idNum, greenName, "", nil)
+				return m.runBuiltApp(idNum, greenName)
 			},
 		})
 		if err != nil {
@@ -484,363 +481,6 @@ func (m *Manager) inFlight(id float64, name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.processing[id] || m.creating[name]
-}
-
-// RedeployPayload carries app.redeploy's named arguments. Runtime is the
-// payload's raw runtime member and HasRuntime whether it was sent at all,
-// because an absent member and a null one mean different things
-// (parseRuntimeOverride).
-type RedeployPayload struct {
-	Container  string
-	URL        string
-	Token      string
-	Branch     string
-	CommitSha  string
-	Runtime    any
-	HasRuntime bool
-}
-
-// Redeploy ports App.redeploy: fetch + rebuild + (Blue-Green) restart.
-func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
-	appName := payload.Container
-	if appName == "" {
-		return res(false, __("Missing container name"))
-	}
-
-	var name, appBranch, appURL, appImage, storedOverride string
-	var idNum float64
-	var typ string
-	var hasGitMeta, storedOverrideOK bool
-	var gitMeta map[string]any
-	found := false
-	m.cfg.View(func() {
-		if app := m.getLocked(appName); app != nil {
-			found = true
-			name, _ = app["name"].(string)
-			typ, _ = app["type"].(string)
-			idNum, _ = app["id"].(float64)
-			appBranch, _ = app["branch"].(string)
-			appURL, _ = app["url"].(string)
-			appImage, _ = app["image"].(string)
-			storedOverride, storedOverrideOK = storedRuntimeOverride(app)
-			if g, _ := app["git"].(map[string]any); g != nil {
-				hasGitMeta = true
-				gitMeta = copyMap(g)
-			}
-		}
-	})
-	if !found {
-		return res(false, __("App %s not found.", appName))
-	}
-
-	if typ != "git" {
-		return res(false, __("Redeploy is only supported for git apps."))
-	}
-
-	// Validate overrides (same rules as createFromGit).
-	if payload.URL != "" {
-		if hasIllegalURLChars(payload.URL) {
-			return res(false, __("Invalid Git URL: Contains illegal characters."))
-		}
-		if !validGitURL(payload.URL, true) {
-			return res(false, __("Invalid Git URL: Unsupported protocol."))
-		}
-	}
-	if payload.CommitSha != "" && !commitShaRE.MatchString(payload.CommitSha) {
-		return res(false, __("Invalid commit SHA format."))
-	}
-	if !validBranch(payload.Branch) {
-		return res(false, __("Invalid branch name format."))
-	}
-	override, overrideSet, err := parseRuntimeOverride(payload.Runtime, payload.HasRuntime)
-	if err != nil {
-		return res(false, err.Error())
-	}
-	if !overrideSet {
-		if !storedOverrideOK {
-			return res(false, docker.ErrUnsupportedRuntimeVersion.Error())
-		}
-		override = storedOverride
-	}
-	targetBranch := payload.Branch
-	if targetBranch == "" {
-		targetBranch = appBranch
-	}
-	if targetBranch == "" {
-		targetBranch = "main"
-	}
-
-	if !m.tryLockProcessing(idNum) {
-		return res(false, __("App %s is already being processed.", name))
-	}
-	defer m.unlockProcessing(idNum)
-	// A marker no operation holds is a switch a restart cut short: until
-	// recoverImageChange has run, a deploy's container would be removed by it.
-	var pending bool
-	m.cfg.View(func() {
-		if app := m.getLocked(idNum); app != nil {
-			pending = app[imageChangeKey] != nil
-		}
-	})
-	if pending {
-		return res(false, __("App %s is already being processed.", name))
-	}
-
-	// The override is the caller's standing choice, not this build's
-	// outcome, so it is stored before the build and stays when it fails.
-	if overrideSet {
-		m.cfg.Mutate(func() {
-			if app := m.getLocked(idNum); app != nil {
-				applyRuntimeOverrideLocked(app, override)
-				m.saveAppsLocked()
-			}
-		})
-	}
-
-	// The snapshot runs beside the fetch and the build; the deploy waits
-	// for it only before the new container starts.
-	snap := m.startDeploySnapshot(name)
-	if snap != nil {
-		defer snap.Cancel()
-	}
-
-	// Register the logger IMMEDIATELY to prevent races with Hub requests.
-	logger := m.getLoggerInstance(name)
-	m.deps.Docker.RegisterBuildLogger(name, logger)
-	defer m.deps.Docker.UnregisterBuildLogger(name)
-
-	commitLabel := payload.CommitSha
-	if commitLabel == "" {
-		commitLabel = "HEAD"
-	}
-	m.log.Log("Redeploying app %s (branch: %s, commit: %s)", name, targetBranch, commitLabel)
-
-	var logCtrl *applog.BuildControl
-	greenName := ""
-
-	fail := func(err error) *api.Result {
-		m.log.Error("Redeploy failed for %s: %s", name, err.Error())
-		if logCtrl != nil {
-			logCtrl.Write([]byte("[Error] " + err.Error() + "\n"))
-			logCtrl.Finalize(false)
-		}
-		// Cleanup a leaked green container if ZDD failed mid-flight.
-		// A green that never started or already exited is left over too.
-		if greenName != "" {
-			m.log.Log("ZDD Cleanup: Removing temporary container %s due to redeploy abort.", greenName)
-			m.deps.Docker.Stop(greenName)
-			m.deps.Docker.Remove(greenName)
-			m.cleanupGreenArtifacts(greenName)
-		}
-		m.set(idNum, map[string]any{"status": "errored"})
-		if errors.Is(err, docker.ErrUnsupportedRuntimeVersion) {
-			return res(false, err.Error())
-		}
-		return res(false, __("Redeploy failed: %s", err.Error()))
-	}
-
-	appsPath := m.appsPath()
-	appDir := filepath.Join(appsPath, name)
-
-	// Defense-in-depth: prevent path traversal before destructive fs ops.
-	cleanBase := filepath.Clean(appsPath)
-	if !strings.HasPrefix(filepath.Clean(appDir), cleanBase+string(filepath.Separator)) {
-		return res(false, __("Invalid application directory."))
-	}
-
-	targetURL := payload.URL
-	if targetURL == "" {
-		targetURL = appURL
-	}
-	imageName := appImage
-	if imageName == "" {
-		imageName = buildRepo(name)
-	}
-
-	// Step 1: fetch the latest code (app still running -> zero downtime).
-	m.set(idNum, map[string]any{"status": "updating"})
-	_, gitErr := os.Stat(filepath.Join(appDir, ".git"))
-	hasGit := gitErr == nil
-
-	if err := logger.Init(); err != nil {
-		return fail(err)
-	}
-
-	buildID := generateRuntimeID("build")
-	logCtrl, err = logger.NewBuildStream(buildID, map[string]any{
-		"image":    imageName,
-		"strategy": "git-app",
-	})
-	if err != nil {
-		return fail(err)
-	}
-
-	gitPhase := "git_clone"
-	if hasGit {
-		gitPhase = "git_pull"
-	}
-	logCtrl.StartPhase(gitPhase)
-
-	var head string
-	if hasGit {
-		// Fast path: incremental fetch (delta download only).
-		if head, err = m.deps.Docker.FetchRepo(targetURL, targetBranch, appDir, payload.Token, payload.CommitSha, logCtrl); err != nil {
-			return fail(err)
-		}
-	} else {
-		// Fallback: fresh clone for legacy apps where .git was removed.
-		m.log.Log("No .git found in %s, performing fresh clone", name)
-		if err := os.RemoveAll(appDir); err != nil {
-			return fail(err)
-		}
-		if err := os.MkdirAll(appDir, 0o755); err != nil {
-			return fail(err)
-		}
-		if head, err = m.deps.Docker.CloneRepo(targetURL, targetBranch, appDir, payload.Token, logCtrl); err != nil {
-			return fail(err)
-		}
-		// A clone checks out the branch head, so a pinned commit is fetched
-		// onto it, or the deploy would build a commit nobody asked for.
-		if payload.CommitSha != "" {
-			if head, err = m.deps.Docker.FetchRepo(targetURL, targetBranch, appDir, payload.Token, payload.CommitSha, logCtrl); err != nil {
-				return fail(err)
-			}
-		}
-	}
-	logCtrl.EndPhase(gitPhase, true)
-
-	if m.appDeleted(idNum) {
-		return res(false, "App was deleted during git fetch phase.")
-	}
-
-	// Step 2: rebuild the image (app still running on the old one).
-	m.set(idNum, map[string]any{"status": "building"})
-	built, err := m.deps.Docker.Build(appDir, imageName, name, override, logCtrl)
-	m.trimBuildCache()
-	recordBuildRuntime(logCtrl, built)
-	if err != nil {
-		return fail(err)
-	}
-
-	if m.appDeleted(idNum) {
-		return res(false, "App was deleted during build phase.")
-	}
-
-	// A migration runs as the new container starts, so the snapshot must
-	// be done or given up by then.
-	m.awaitDeploySnapshot(name, snap, logCtrl)
-
-	if m.zddEligible(name, idNum) {
-		// Zero-Downtime Deployment (Blue-Green).
-		m.log.Log("ZDD enabled for %s (Has Domains). Executing Blue-Green switch.", name)
-		greenName = name + "-green-" + generateRuntimeID("")
-		err := m.performBlueGreenDeploy(idNum, greenName, deployOptions{
-			logCtrl:   logCtrl,
-			operation: "Redeploy",
-			runGreenContainer: func() error {
-				return m.runGitApp(idNum, greenName)
-			},
-		})
-		if err != nil {
-			return fail(err)
-		}
-	} else {
-		// Standard redeploy (no domains).
-		m.log.Log("Standard redeploy for %s (not ZDD-eligible). Stopping old container first.", name)
-
-		logCtrl.StartPhase("stop_old_container")
-		m.Stop(idNum)
-		logCtrl.EndPhase("stop_old_container", true)
-
-		m.set(idNum, map[string]any{"active": true, "status": "starting"})
-
-		logCtrl.StartPhase("start_new_container")
-		if err := m.runGitApp(idNum, ""); err != nil {
-			return fail(err)
-		}
-		logCtrl.EndPhase("start_new_container", true)
-
-		m.set(idNum, map[string]any{"status": "running", "started": nowMs()})
-
-		m.spawn(func() {
-			if scanErr := m.scanAndSaveHTTPStatus(idNum); scanErr != nil {
-				m.log.Error("HTTP scan failed for %s: %s", name, scanErr.Error())
-			}
-		})
-
-		logCtrl.StartPhase("proxy_propagation")
-		m.proxySync()
-		m.proxyPurge(idNum)
-		logCtrl.EndPhase("proxy_propagation", true)
-	}
-
-	// The build is live: keep its image for a rollback, and record what it
-	// deployed in its summary, which is where a rollback reads it back.
-	commit := deployedCommit(head, payload.CommitSha)
-	recordBuildCommit(logCtrl, commit)
-	tagged := m.tagBuild(name, imageName, buildID)
-
-	// Persist updated metadata. The runtime and the commit describe the
-	// image now running, so they are written only here, past every failure.
-	updates := map[string]any{}
-	if rt := built.Map(); rt != nil {
-		updates["runtime"] = rt
-	}
-	if commit != "" {
-		updates["commitSha"] = commit
-	}
-	if tagged {
-		updates[buildIDKey] = buildID
-	}
-	if payload.Branch != "" || payload.URL != "" {
-		if payload.Branch != "" {
-			updates["branch"] = targetBranch
-		}
-		if payload.URL != "" {
-			updates["url"] = payload.URL
-		}
-		if hasGitMeta {
-			repo, provider := gitMetadata(targetURL)
-			gitMeta["repo"] = repo
-			gitMeta["branch"] = targetBranch
-			gitMeta["provider"] = provider
-			updates["git"] = gitMeta
-		}
-	}
-	m.cfg.Mutate(func() {
-		app := m.getLocked(idNum)
-		if app == nil {
-			return
-		}
-		if commit == "" {
-			// Unknown is better than the previous deploy's commit.
-			delete(app, "commitSha")
-		}
-		if !tagged {
-			// The running build has no tag a rollback could name.
-			delete(app, buildIDKey)
-		}
-		for k, v := range updates {
-			app[k] = v
-		}
-		m.saveAppsLocked()
-	})
-
-	// Retention only now that the new build is live, and before the prune
-	// so the images it frees go in the same sweep.
-	if tagged {
-		m.retainBuilds(name, buildID, false)
-	}
-
-	// The rebuild retagged odac-app-<name> onto fresh layers, orphaning the
-	// previous image as an untagged (<none>) dangling entry. Sweep those now
-	// that the new container is live — Docker skips any image still in use, so
-	// this never touches a running app.
-	m.deps.Docker.PruneDanglingImages()
-
-	m.hubTrigger("app.list")
-	logCtrl.Finalize(true)
-	return res(true, __("App %s redeployed successfully.", name))
 }
 
 // GetBuildStats ports App.getBuildStats.
@@ -1780,13 +1420,13 @@ func (m *Manager) List(detailed bool) *api.Result {
 		}
 	})
 
-	// One image list for every git app's kept builds, never one per row.
+	// One image list for every built app's kept builds, never one per row.
 	// A failed list leaves localBuilds out, which the Cloud reads as "no
 	// report", not as "none".
 	var builds map[string][]localBuild
 	buildsKnown := false
 	for _, r := range rows {
-		if r.app["type"] == "git" {
+		if builtType(r.app["type"]) {
 			if m.deps.Docker.Available() {
 				if tags, err := m.deps.Docker.ImageTags(buildRepoPrefix + "*"); err == nil {
 					builds, buildsKnown = groupBuildTags(tags), true

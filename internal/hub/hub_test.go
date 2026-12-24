@@ -200,6 +200,11 @@ func (f *fakeApp) Delete(_ api.Caller, id any, purge bool) *api.Result {
 	f.record("delete:" + str(id) + ":" + str(purge))
 	return ok("deleted")
 }
+func (f *fakeApp) FetchSource(p appmgr.SourceFetchPayload) *api.Result {
+	f.record(fmt.Sprintf("fetchsource:%s:%s:%d:%s", p.ID, p.Token, p.Size, p.File))
+	r := api.Res(true, "fetched", map[string]any{"source": p.ID, "strategy": "static"})
+	return &r
+}
 func (f *fakeApp) GetEnv(id any) *api.Result { f.record("getenv:" + str(id)); return ok("env") }
 func (f *fakeApp) DeleteEnv(id any, keys []string) *api.Result {
 	f.record("delenv:" + str(id) + ":" + strings.Join(keys, ","))
@@ -1372,6 +1377,7 @@ func TestPayloadMappings(t *testing.T) {
 	run("app.image.set", map[string]any{"container": "db", "image": "postgres:17.6", "requireSnapshot": true})
 	run("app.rollback", map[string]any{"id": "res-1", "container": "web", "buildId": "build_1_a"})
 	run("app.rollback", map[string]any{"container": "web", "buildId": "build_1_a", "requireSnapshot": "yes"}) // only true requires
+	run("app.source.fetch", map[string]any{"source": "up_1", "token": "t", "size": float64(1 << 30), "file": "site.zip", "url": "http://evil"})
 
 	want := []string{
 		"delete:web:true",
@@ -1392,6 +1398,7 @@ func TestPayloadMappings(t *testing.T) {
 		"image:db:postgres:17.6:false:true",
 		"rollback:web:build_1_a:false",
 		"rollback:web:build_1_a:false",
+		"fetchsource:up_1:t:1073741824:site.zip",
 	}
 	got := fx.app.called()
 	if len(got) != len(want) {
@@ -1656,6 +1663,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"snapshot.restore.preview", "snapshot.restore",
 		"app.image.set", "app.rollback",
 		"analytics.config", "analytics.batch", "analytics.ack",
+		"app.source.fetch",
 	}
 	if len(fx.h.order) != len(want) {
 		t.Fatalf("command table has %d entries, want %d\n%v", len(fx.h.order), len(want), fx.h.order)

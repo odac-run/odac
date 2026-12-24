@@ -112,7 +112,7 @@ func (m *Manager) Rollback(p RollbackPayload) (out RollbackResult) {
 	switch {
 	case !found:
 		return rollbackFailure(ImageInvalid, false, "App %s not found.", p.Container)
-	case typ != "git":
+	case !builtType(typ):
 		return rollbackFailure(ImageInvalid, false, "Only git apps roll back to a previous build. A catalog app changes its image tag instead.")
 	case dev:
 		return rollbackFailure(ImageInvalid, false, "App %s runs in development mode from its source directory and has no build to roll back to.", name)
@@ -271,7 +271,7 @@ func (m *Manager) rollbackBlueGreen(sw *imageSwitch, id float64, name, greenName
 	err := m.performBlueGreenDeploy(id, greenName, deployOptions{
 		operation: "Rollback",
 		runGreenContainer: func() error {
-			err := m.runGitApp(id, greenName)
+			err := m.runBuiltApp(id, greenName)
 			startFailed = err != nil
 			return err
 		},
@@ -303,7 +303,7 @@ func (m *Manager) rollbackBlueGreen(sw *imageSwitch, id float64, name, greenName
 }
 
 // applyBuildIdentityLocked makes the record describe the build now live:
-// its id, and the commit and runtime its summary recorded. Unknown members
+// its id, and the commit or uploaded file and runtime its summary recorded. Unknown members
 // are removed rather than kept from another build. The runtime override is
 // the operator's standing choice and is not touched. Caller holds
 // cfg.Mutate.
@@ -313,6 +313,11 @@ func applyBuildIdentityLocked(app map[string]any, buildID string, id buildIdenti
 		app["commitSha"] = id.commitSha
 	} else {
 		delete(app, "commitSha")
+	}
+	if id.upload != nil {
+		app[uploadKey] = id.upload
+	} else {
+		delete(app, uploadKey)
 	}
 	if id.runtime != nil {
 		app["runtime"] = id.runtime

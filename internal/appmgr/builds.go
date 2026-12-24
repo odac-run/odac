@@ -10,7 +10,7 @@ import (
 	"odac/internal/docker"
 )
 
-// A git app keeps the images of its last successful builds under
+// A built app (git or upload) keeps the images of its last successful builds under
 // odac-app-<name>:<buildId>, beside the odac-app-<name> reference its
 // container runs, so app.rollback can return to one without a rebuild.
 //
@@ -170,7 +170,7 @@ func buildIDs(builds []localBuild) []string {
 	return out
 }
 
-// applyBuilds adds localBuilds and currentBuild to a git app's app.list row
+// applyBuilds adds localBuilds and currentBuild to a built app's app.list row
 // and drops the record's own buildId, which is bookkeeping. A row of any
 // other type never carries them, and a hand-edited record cannot inject
 // them.
@@ -179,7 +179,7 @@ func applyBuilds(cp map[string]any, builds map[string][]localBuild, known bool, 
 	delete(cp, buildIDKey)
 	delete(cp, "localBuilds")
 	delete(cp, "currentBuild")
-	if cp["type"] != "git" || !known {
+	if !builtType(cp["type"]) || !known {
 		return
 	}
 	list := builds[buildRepo(name)]
@@ -276,10 +276,11 @@ func (m *Manager) removeBuildTags(name string) {
 // buildIdentity is what a build's summary says about what it built.
 type buildIdentity struct {
 	commitSha string
+	upload    map[string]any
 	runtime   map[string]any
 }
 
-// readBuildIdentity reads a build's commit and runtime from its applog
+// readBuildIdentity reads a build's commit or uploaded file and its runtime from its applog
 // summary, each "" / nil when unknown or malformed.
 func (m *Manager) readBuildIdentity(name, buildID string) buildIdentity {
 	var out buildIdentity
@@ -290,6 +291,7 @@ func (m *Manager) readBuildIdentity(name, buildID string) buildIdentity {
 	if sha, _ := info.Metadata["commitSha"].(string); fullCommitRE.MatchString(sha) {
 		out.commitSha = sha
 	}
+	out.upload = uploadRow(info.Metadata[uploadKey])
 	if rt := docker.RuntimeRow(info.Metadata["runtime"]); rt != nil {
 		out.runtime = rt
 	}

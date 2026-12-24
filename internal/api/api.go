@@ -216,6 +216,10 @@ func (s *Server) HostSocketDir() string {
 // the host's network namespace reaches every loopback service and, as root,
 // can join the proxy's SO_REUSEPORT groups on :80 and :443.
 //
+// app.source.fetch writes a file of the sender's choice to the apps' disk and
+// is the Cloud's half of an upload. It is not registered here at all; the entry
+// keeps it closed should that change.
+//
 // app.create is grantable because Manager.Create narrows it by Caller: a
 // container an app creates may bind only named volumes inside its own app
 // directory (appBindRefusal).
@@ -235,6 +239,7 @@ var appDeniedActions = map[string]bool{
 	"app.api":                true,
 	"app.device.add":         true,
 	"app.network":            true,
+	"app.source.fetch":       true,
 	"domain.mtls.set":        true,
 	"domain.mtls.cert.scope": true,
 	"domain.mtls.ca.import":  true,

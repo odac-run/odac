@@ -19,7 +19,6 @@ import (
 	"odac/internal/docker"
 	"odac/internal/gpu"
 	"odac/internal/kernel"
-	"odac/internal/ports"
 	"odac/internal/resources"
 )
 
@@ -184,6 +183,8 @@ func (m *Manager) Create(caller api.Caller, config any) *api.Result {
 		return m.createFromRecipe(caller, cfg)
 	case "git", "github": // github is a legacy alias
 		return m.createFromGit(caller, cfg)
+	case typeUpload:
+		return m.createFromUpload(caller, cfg)
 	case "template":
 		return m.createFromTemplatePayload(caller, cfg)
 	default:
@@ -195,7 +196,7 @@ func (m *Manager) Create(caller api.Caller, config any) *api.Result {
 // It is an allowlist because the payload carries secrets under many names: a
 // git token, env values at the top level and per template member, and config
 // file contents.
-var createLogFields = []string{"type", "app", "name", "url", "branch", "image", "dev"}
+var createLogFields = []string{"type", "app", "name", "url", "branch", "image", "dev", "source"}
 
 // createLogSummary is the loggable part of a create payload, plus the member
 // names of a template so the line still says what was deployed.
@@ -786,7 +787,6 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 	token, _ := cfg["token"].(string)
 	branch, _ := cfg["branch"].(string)
 	name, _ := cfg["name"].(string)
-	dev := cfg["dev"] == true
 
 	m.clog.Log("createFromGit: Starting git deployment")
 	m.clog.Log("createFromGit: URL: %s, Branch: %s, Name: %s", url, branch, name)
@@ -804,238 +804,11 @@ func (m *Manager) createFromGit(caller api.Caller, cfg map[string]any) *api.Resu
 	if !validBranch(branch) {
 		return res(false, __("Invalid branch name format."))
 	}
-	if name == "" {
-		return res(false, __("Missing app name"))
-	}
-	// Validate the app name: blocks path traversal and shell metacharacters
-	// that would otherwise be interpolated into "odac-app-"+name and passed to
-	// the `docker build -t` command run with host docker.sock access.
-	if !validAppName(name) {
-		return res(false, __("Invalid app name."))
-	}
-
-	// Validated before the clone: an unknown capability is a payload bug,
-	// and finding it out after a multi-minute clone and build wastes both.
-	kernelSpec, kerr := parseKernelRequest(cfg, nil)
-	if kerr != nil {
-		m.clog.Log("createFromGit: %s", kerr.Error())
-		return res(false, __("Invalid kernel configuration: %s", kerr.Error()))
-	}
-
-	resourceSpec, rerr := parseResourcesRequest(cfg, nil)
-	if rerr != nil {
-		m.clog.Log("createFromGit: %s", rerr.Error())
-		return res(false, __("Invalid resource configuration: %s", rerr.Error()))
-	}
-
-	backupSpec, berr := parseBackupRequest(cfg, nil)
-	if berr != nil {
-		m.clog.Log("createFromGit: %s", berr.Error())
-		return res(false, __("Invalid backup configuration: %s", berr.Error()))
-	}
-
-	rawRuntime, hasRuntime := cfg["runtime"]
-	override, _, oerr := parseRuntimeOverride(rawRuntime, hasRuntime)
-	if oerr != nil {
-		m.clog.Log("createFromGit: %s", oerr.Error())
-		return res(false, oerr.Error())
-	}
-
-	exists := false
-	m.cfg.View(func() { exists = m.getLocked(name) != nil })
-	if exists {
-		return res(false, __("App %s already exists", name))
-	}
-	if refusal := m.lockNewName(name); refusal != nil {
+	spec, refusal := m.parseBuiltApp(cfg)
+	if refusal != nil {
 		return refusal
 	}
-	defer m.unlockCreating(name)
-
-	logger := m.getLoggerInstance(name)
-	m.deps.Docker.RegisterBuildLogger(name, logger)
-	defer m.deps.Docker.UnregisterBuildLogger(name)
-
-	appDir := filepath.Join(m.appsPath(), name)
-	m.clog.Log("createFromGit: App directory: %s", appDir)
-
-	// Only the operator may replace what an earlier app of the name left.
-	if !caller.Root && leftBehind(appDir) {
-		return res(false, __("The directory of an earlier app named %s is still on disk. An app may only create an app under a name that left nothing behind.", name))
-	}
-	if _, err := os.Stat(appDir); err == nil {
-		m.clog.Log("createFromGit: Removing existing directory")
-		if err := os.RemoveAll(appDir); err != nil {
-			return res(false, err.Error())
-		}
-	}
-	if err := os.MkdirAll(appDir, 0o755); err != nil {
-		return res(false, err.Error())
-	}
-
-	if err := logger.Init(); err != nil {
-		return res(false, err.Error())
-	}
-
-	imageName := buildRepo(name)
-	logCtrl, err := logger.NewBuildStream(generateRuntimeID("build"), map[string]any{
-		"image":    imageName,
-		"strategy": "git-app",
-	})
-	if err != nil {
-		return res(false, err.Error())
-	}
-
-	fail := func(err error) *api.Result {
-		m.clog.Error("createFromGit: Failed: %s", err.Error())
-		logCtrl.Finalize(false)
-		if _, statErr := os.Stat(appDir); statErr == nil {
-			os.RemoveAll(appDir)
-		}
-		return res(false, err.Error())
-	}
-
-	m.clog.Log("createFromGit: Cloning repository...")
-	logCtrl.StartPhase("git_clone")
-	head, err := m.deps.Docker.CloneRepo(url, branch, appDir, token, logCtrl)
-	if err != nil {
-		return fail(err)
-	}
-	logCtrl.EndPhase("git_clone", true)
-	m.clog.Log("createFromGit: Clone successful")
-
-	m.clog.Log("createFromGit: Building image...")
-	built, err := m.deps.Docker.Build(appDir, imageName, name, override, logCtrl)
-	m.trimBuildCache()
-	recordBuildRuntime(logCtrl, built)
-	if err != nil {
-		return fail(err)
-	}
-	m.clog.Log("createFromGit: Build successful")
-
-	// Auto-detect the port from image EXPOSE unless manually specified.
-	detectedPort := 3000
-	if p, present := cfg["port"]; present {
-		if n, ok := jsNumber(p); ok {
-			detectedPort = int(n)
-		}
-	} else if exposed := m.deps.Docker.GetImageExposedPorts(imageName); len(exposed) > 0 {
-		detectedPort = exposed[0]
-		m.clog.Log("createFromGit: Auto-detected port from image: %s", itoa(detectedPort))
-	}
-
-	repo, provider := gitMetadata(url)
-	gitBranch := branch
-	if gitBranch == "" {
-		gitBranch = "main"
-	}
-
-	// env may be the structured {manual, linked} shape or a legacy flat map;
-	// a top-level `linked` list applies only to the legacy shape.
-	env, _ := cfg["env"].(map[string]any)
-	linked, _ := cfg["linked"].([]any)
-	var envManual any = map[string]any{}
-	var envLinked any = []any{}
-	if isNewEnvStructure(env) {
-		if manual, _ := env["manual"].(map[string]any); manual != nil {
-			envManual = manual
-		}
-		if l, _ := env["linked"].([]any); l != nil {
-			envLinked = l
-		}
-	} else {
-		if env != nil {
-			envManual = env
-		}
-		if linked != nil {
-			envLinked = linked
-		}
-	}
-
-	var appID any
-	var idNum float64
-	held := false
-	m.cfg.Mutate(func() {
-		idNum = m.getNextIDLocked()
-		// Held before the record is visible, so no operation that finds
-		// the new id (restart, stop, delete) can take the app before its
-		// first start.
-		if held = m.reserveProcessing(idNum); !held {
-			return
-		}
-		app := map[string]any{
-			"id":   idNum,
-			"name": name,
-			"type": "git",
-			"git": map[string]any{
-				"repo":     repo,
-				"branch":   gitBranch,
-				"provider": provider,
-			},
-			"url":     url,
-			"image":   imageName,
-			"env":     map[string]any{"manual": envManual, "linked": envLinked},
-			"ports":   []any{map[string]any{"host": ports.Proxy, "container": float64(detectedPort)}},
-			"dev":     dev,
-			"active":  true,
-			"created": nowMs(),
-			"status":  "starting",
-		}
-		if branch != "" {
-			app["branch"] = branch
-		}
-		// The image is built, so these describe what the record now runs.
-		if rt := built.Map(); rt != nil {
-			app["runtime"] = rt
-		}
-		if commit := deployedCommit(head, ""); commit != "" {
-			app["commitSha"] = commit
-		}
-		applyRuntimeOverrideLocked(app, override)
-		kernelSpec.Apply(app)
-		resourceSpec.Apply(app)
-		backupSpec.Apply(app)
-		appID = app["id"]
-		m.apps = append(m.apps, app)
-		m.saveAppsLocked()
-	})
-	if !held {
-		logCtrl.Finalize(false)
-		return res(false, __("App %s is already being processed.", name))
-	}
-	m.reportHeld(idNum)
-
-	m.hubTrigger("app.list")
-
-	m.clog.Log("createFromGit: Starting container...")
-	logCtrl.StartPhase("start_new_container")
-	if err := m.startCreatedGitApp(idNum); err != nil {
-		return fail(err)
-	}
-	logCtrl.EndPhase("start_new_container", true)
-
-	runningState := map[string]any{"status": "running", "started": nowMs()}
-	// The first build is live: keep it, and drop any tag a deleted app of
-	// the same name left behind, so it never becomes this app's target.
-	recordBuildCommit(logCtrl, deployedCommit(head, ""))
-	tagged := m.tagBuild(name, imageName, logCtrl.ID())
-	if tagged {
-		runningState[buildIDKey] = logCtrl.ID()
-	}
-	m.set(appID, runningState)
-	if tagged {
-		m.retainBuilds(name, logCtrl.ID(), true)
-	}
-	m.spawn(func() {
-		if scanErr := m.scanAndSaveHTTPStatus(appID); scanErr != nil {
-			m.clog.Error("HTTP scan failed for %s: %s", name, scanErr.Error())
-		}
-	})
-	m.clog.Log("createFromGit: App started successfully")
-
-	m.hubTrigger("app.list")
-
-	logCtrl.Finalize(true)
-	return res(true, __("App %s deployed successfully.", name))
+	return m.createBuilt(caller, spec, m.newGitSource(name, url, branch, token, cfg["dev"] == true))
 }
 
 // ---- helpers (template & env preparation) ----
@@ -1344,13 +1117,4 @@ func toAnySlice(list []map[string]any) []any {
 		out[i] = e
 	}
 	return out
-}
-
-// startCreatedGitApp starts a new git app under the processing lock its
-// create took before announcing it, like run does for a recipe: its release
-// is what tells the pulse that a container list taken before it ended is too
-// old to restart the app on.
-func (m *Manager) startCreatedGitApp(id float64) error {
-	defer m.unlockProcessing(id)
-	return m.runGitApp(id, "")
 }

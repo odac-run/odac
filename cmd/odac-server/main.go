@@ -37,6 +37,7 @@ import (
 	"odac/internal/logx"
 	"odac/internal/proxy/analytics/geoip"
 	"odac/internal/serverid"
+	"odac/internal/source"
 	"odac/internal/sysinfo"
 	"odac/internal/system"
 	"odac/internal/system/swap"
@@ -140,6 +141,7 @@ func main() {
 	var appMgr *appmgr.Manager
 	if containers != nil {
 		appMgr = appmgr.New(cfg, filepath.Join(baseDir, "logs"), appmgr.Deps{
+			Sources: sourceFetcher(log),
 			Docker:  containers,
 			Api:     apiSrv,
 			Proxy:   proxySvc,
@@ -272,6 +274,18 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
 	os.Exit(awaitShutdown(log, sig, hubStopTimeout, hubSvc.Stop, analyticsSvc.Stop))
+}
+
+// sourceFetcher downloads uploads from the configured edge. A malformed
+// address disables uploads instead of falling back to the production edge,
+// which would only answer that it knows no such upload.
+func sourceFetcher(log *logx.Logger) appmgr.SourceFetcher {
+	base, err := source.ParseEdgeURL(os.Getenv(source.EdgeURLEnv))
+	if err != nil {
+		log.Error("Uploads are disabled, "+source.EdgeURLEnv+" is not usable:", err.Error())
+		return nil
+	}
+	return source.NewFetcher(base)
 }
 
 // hubLinked reports whether the server holds Hub credentials, so analytics

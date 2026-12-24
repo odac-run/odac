@@ -58,8 +58,10 @@ type fakeDocker struct {
 	renames       [][2]string
 	renameErr     error
 
-	fetchHook func() // fires inside FetchRepo
-	buildHook func() // fires inside Build
+	fetchHook func()           // fires inside FetchRepo
+	buildHook func()           // fires inside Build
+	buildDirs []string         // sourceDir of each Build call
+	buildTree func(dir string) // sees the tree a Build call was given
 
 	cloneCalls [][2]string // url, branch
 	cloneErr   error
@@ -381,9 +383,13 @@ func (f *fakeDocker) FetchRepo(url, branch, _, _, commitSha string, _ docker.Bui
 	return head, nil
 }
 
-func (f *fakeDocker) Build(_, imageName, _, runtimeVersion string, _ docker.BuildLog) (docker.Runtime, error) {
+func (f *fakeDocker) Build(sourceDir, imageName, _, runtimeVersion string, _ docker.BuildLog) (docker.Runtime, error) {
 	f.mu.Lock()
 	f.buildCalls = append(f.buildCalls, imageName)
+	f.buildDirs = append(f.buildDirs, sourceDir)
+	if f.buildTree != nil {
+		f.buildTree(sourceDir)
+	}
 	f.buildOverrides = append(f.buildOverrides, runtimeVersion)
 	hook := f.buildHook
 	err := f.buildErr

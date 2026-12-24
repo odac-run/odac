@@ -87,6 +87,10 @@
         {
           "file": "12-disk-usage.md",
           "title": "Disk Usage"
+        },
+        {
+          "file": "13-uploaded-apps.md",
+          "title": "Uploaded Apps"
         }
       ]
     },

@@ -268,6 +268,20 @@ func (c *Client) ObservedRuntime(sourceDir, imageID string) (Runtime, error) {
 	return rt, nil
 }
 
+// ProjectStrategy names how the builder would build the project in dir, one of
+// RuntimeStrategies, "" when it would not recognize it. It lets a caller
+// refuse a source before creating an app from it, on the builder's own rules.
+func ProjectStrategy(dir string) string {
+	strategy, err := detectStrategy(dir, "")
+	if err != nil || strategy == nil {
+		return ""
+	}
+	if strategy.custom {
+		return "dockerfile"
+	}
+	return runtimeIdentities[strategy.key].strategy
+}
+
 // errNoObservedRuntime is ObservedRuntime's answer when the checkout selects
 // no strategy, or one the image contradicts.
 var errNoObservedRuntime = errors.New("runtime cannot be derived from this checkout and image")
