@@ -601,7 +601,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !exists {
 		if netutil.IsHostname(host) && errorpage.AcceptsHTML(r) {
 			// No edge headers: HSTS would set a policy for a domain ODAC does not serve.
-			errorpage.Write(w, r, errorpage.UnknownDomain, errorpage.Options{})
+			errorpage.Write(w, r, errorpage.UnknownDomain, errorpage.Options{Domain: host})
 			return
 		}
 		debugLog("[SECURITY] Unknown host '%s' - rejecting request (anti-scan)", host)

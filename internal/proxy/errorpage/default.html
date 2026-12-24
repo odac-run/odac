@@ -3,19 +3,75 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>{{title}}</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%23f0f2f5'/%3E%3Ccircle cx='256' cy='256' r='128' fill='none' stroke='%231a1a1a' stroke-width='64'/%3E%3C/svg%3E">
 <style>
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f0f2f5;color:#1a1a1a;font-family:system-ui,sans-serif;text-align:center}
-main{padding:24px;max-width:480px}
+@font-face{font-family:"DM Sans";font-weight:700;src:url(data:font/woff2;base64,<!--font-->) format("woff2")}
+:root{
+  color-scheme:light dark;
+  --bg-top:#bdc3c7;--bg-mid:#dadddf;--bg-end:#f0efeb;--glow:rgba(255,255,255,.55);--dots:transparent;
+  --text:#1a1a1a;--mute:#434f5a;--button:#000000;--button-hover:#1f2937;--button-text:#ffffff;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg-top:#0f1012;--bg-mid:#0f1012;--bg-end:#0f1012;--glow:rgba(212,228,241,.07);--dots:rgba(255,255,255,.09);
+  --text:#f4f4f5;--mute:#a1a1aa;--button:#ffffff;--button-hover:#d4e4f1;--button-text:#0f1012;
+}}
+*{box-sizing:border-box;margin:0}
+html{background:var(--bg-end);-webkit-text-size-adjust:100%}
+body{
+  min-height:100vh;min-height:100svh;display:flex;flex-direction:column;align-items:center;
+  padding:32px 24px;text-align:center;color:var(--text);
+  font:400 1rem/1.6 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:
+    radial-gradient(60rem 32rem at 50% 38%,var(--glow),transparent 70%),
+    radial-gradient(var(--dots) 1px,transparent 1px) 50% 0/20px 20px,
+    linear-gradient(var(--bg-top),var(--bg-mid) 50%,var(--bg-end));
+}
+main{margin:auto;width:100%;max-width:640px;padding:24px 0 40px}
+.code,h1{font-family:"DM Sans",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;font-weight:700}
+.code{font-size:clamp(7.5rem,32vw,13.5rem);line-height:.95;letter-spacing:-.06em}
+h1{margin-top:20px;font-size:clamp(1.75rem,6vw,2.75rem);line-height:1.1;letter-spacing:-.02em;text-wrap:balance}
+.message{margin:20px auto 0;max-width:460px;font-size:1.0625rem;color:var(--mute);text-wrap:pretty}
+.domain{margin-top:20px;font-weight:600;overflow-wrap:anywhere}
+.button{
+  display:inline-flex;align-items:center;min-height:46px;margin-top:36px;padding:0 26px;border:1px solid transparent;
+  border-radius:999px;background:var(--button);color:var(--button-text);font-size:.9375rem;font-weight:600;text-decoration:none;
+}
+.button:hover{background:var(--button-hover)}
+.button:focus-visible{outline:3px solid var(--text);outline-offset:3px}
+footer{font-size:.8125rem;color:var(--mute)}
+.id{margin-bottom:16px;overflow-wrap:anywhere}
+.id code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;user-select:all}
+.logo{display:block;height:18px;width:auto;margin:0 auto}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (max-height:560px){
+  body{padding:16px 24px}
+  main{padding:0 0 20px}
+  .code{font-size:5rem}
+  h1{margin-top:10px;font-size:1.625rem}
+  .domain,.message{margin-top:10px}
+  .button{margin-top:18px}
+  .id{margin-bottom:8px}
+}
+@media (prefers-reduced-motion:no-preference){
+  main>*{animation:rise .5s cubic-bezier(.2,.7,.3,1) backwards}
+  .button{transition:background-color .2s}
+  @keyframes rise{from{opacity:0;transform:translateY(10px)}}
+}
 </style>
 </head>
 <body>
 <main>
-<p>{{status}}</p>
+<p class="code"><span class="sr">Error </span>{{status}}</p>
 <h1>{{title}}</h1>
-<p>{{message}}</p>
-<!--retry--><p><a href="">Try again</a></p><!--/retry-->
-<!--id--><p>Request ID: {{request_id}}</p><!--/id-->
+<!--domain--><p class="domain">{{domain}}</p><!--/domain-->
+<p class="message">{{message}}</p>
+<!--retry--><a class="button" href="">Try again</a><!--/retry-->
 </main>
+<footer>
+<!--id--><p class="id">Request ID: <code>{{request_id}}</code></p><!--/id-->
+<svg class="logo" viewBox="0 0 368 120" role="img" aria-label="ODAC" fill="none" stroke="currentColor" stroke-width="16"><circle cx="40" cy="80" r="32"/><circle cx="136" cy="80" r="32"/><path d="M168 0v80"/><circle cx="232" cy="80" r="32"/><path d="M264 80v40M352.5 59.5a32 32 0 1 0 0 41"/></svg>
+</footer>
 </body>
 </html>

@@ -6,8 +6,10 @@ import (
 )
 
 // Values fills a template's placeholders. Every value is escaped for HTML when it is
-// rendered, because the request ID comes from the client.
+// rendered, because the domain and the request ID come
+// from the client.
 type Values struct {
+	Domain    string
 	Message   string
 	RequestID string
 	Status    string
@@ -26,8 +28,8 @@ type part struct {
 	key  string // placeholder name; "" for literal text
 }
 
-// Parse splits src at {{message}}, {{request_id}}, {{status}} and {{title}}, with
-// optional spaces inside the braces. Any other braces stay as they are, so inline CSS
+// Parse splits src at {{domain}}, {{message}}, {{request_id}}, {{status}} and
+// {{title}}, with optional spaces inside the braces. Any other braces stay as they are, so inline CSS
 // and scripts need no escaping.
 func Parse(src string) *Template {
 	t := &Template{size: len(src)}
@@ -45,7 +47,7 @@ func Parse(src string) *Template {
 		end += open
 		key := strings.TrimSpace(src[open+2 : end])
 		switch key {
-		case "message", "request_id", "status", "title":
+		case "domain", "message", "request_id", "status", "title":
 		default:
 			from = open + 1
 			continue
@@ -65,6 +67,8 @@ func (t *Template) Render(v Values) string {
 		switch p.key {
 		case "":
 			b.WriteString(p.text)
+		case "domain":
+			b.WriteString(html.EscapeString(v.Domain))
 		case "message":
 			b.WriteString(html.EscapeString(v.Message))
 		case "request_id":

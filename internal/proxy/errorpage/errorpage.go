@@ -9,6 +9,7 @@ package errorpage
 
 import (
 	_ "embed"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"strconv"
@@ -47,19 +48,19 @@ type definition struct {
 
 var definitions = [kinds]definition{
 	Unavailable: {http.StatusServiceUnavailable, "This site is temporarily unavailable",
-		"The application behind this site is not running right now. Please try again in a moment.", true},
+		"The app behind this site isn't running right now. Please try again in a moment.", true},
 	Timeout: {http.StatusGatewayTimeout, "This site is taking too long to respond",
-		"The application did not answer in time. Please try again in a moment.", true},
+		"The app behind this site didn't answer in time. Please try again in a moment.", true},
 	BadGateway: {http.StatusBadGateway, "Something went wrong on this site",
-		"The application did not send a valid response. Please try again in a moment.", true},
+		"The app behind this site didn't send a complete response. Please try again in a moment.", true},
 	UnknownDomain: {http.StatusNotFound, "There is no site at this address",
-		"This domain points to this server, but no application is connected to it.", false},
+		"This domain points to this server, but no app is connected to it. If it's yours, add it to an app in ODAC.", false},
 	Blocked: {http.StatusForbidden, "Access denied",
-		"Your request was blocked by this site's security rules.", false},
-	CertificateRequired: {http.StatusForbidden, "A client certificate is required",
-		"This site only accepts visitors with a valid client certificate installed on their device.", false},
+		"This site's security rules blocked your request.", false},
+	CertificateRequired: {http.StatusForbidden, "This site needs a client certificate",
+		"You can only open it from a device with a valid certificate installed.", false},
 	RateLimited: {http.StatusTooManyRequests, "Too many requests",
-		"You have sent too many requests in a short time. Please wait a moment and try again.", true},
+		"You've sent too many requests in a short time. Please wait a moment, then try again.", true},
 }
 
 // unavailableRetry is how long clients are asked to wait for an app that is down. It is
@@ -75,24 +76,51 @@ const contentPolicy = "default-src 'none'; style-src 'unsafe-inline'; img-src da
 //go:embed default.html
 var defaultHTML string
 
-// compiled is the default page of one kind. Without a request ID the page is the same
-// for everyone, so a blocked or rate limited flood costs no rendering.
+// titleFont is DM Sans Bold (font/OFL.txt) cut down to what the status and the titles
+// use: letters, digits, space and '.,- . The rest of the page takes the system font,
+// because embedding the text weight too doubled the page for little visible gain.
+//
+//go:embed font/dm-sans-700.woff2
+var titleFont []byte
+
+// compiled is the default page of one kind. A page with nothing of the request on it is
+// the same for everyone, so a blocked or rate limited flood costs no rendering.
 type compiled struct {
-	withID *Template
 	static string
+	// variants is indexed by whether the page names the domain and the request ID.
+	variants [2][2]*Template
 }
 
 var defaults = compileDefaults()
 
 func compileDefaults() (out [kinds]compiled) {
+	page := strings.Replace(defaultHTML, "<!--font-->", base64.StdEncoding.EncodeToString(titleFont), 1)
 	for k := range out {
 		d := definitions[k]
-		src := section(defaultHTML, "retry", d.retry)
-		v := d.values("")
-		out[k].withID = Parse(section(src, "id", true))
-		out[k].static = Parse(section(src, "id", false)).Render(v)
+		src := section(page, "retry", d.retry)
+		for domain := range 2 {
+			for id := range 2 {
+				out[k].variants[domain][id] = Parse(section(section(src, "domain", domain == 1), "id", id == 1))
+			}
+		}
+		out[k].static = out[k].variants[0][0].Render(d.values("", ""))
 	}
 	return out
+}
+
+// page renders the default page of kind for one request.
+func page(kind Kind, domain, requestID string) string {
+	if domain == "" && requestID == "" {
+		return defaults[kind].static
+	}
+	return defaults[kind].variants[present(domain)][present(requestID)].Render(definitions[kind].values(domain, requestID))
+}
+
+func present(s string) int {
+	if s == "" {
+		return 0
+	}
+	return 1
 }
 
 // section keeps or drops the part of src between <!--name--> and <!--/name-->, and
@@ -106,12 +134,15 @@ func section(src, name string, keep bool) string {
 	return before + inner + after
 }
 
-func (d definition) values(requestID string) Values {
-	return Values{Message: d.message, RequestID: requestID, Status: strconv.Itoa(d.status), Title: d.title}
+func (d definition) values(domain, requestID string) Values {
+	return Values{Domain: domain, Message: d.message, RequestID: requestID, Status: strconv.Itoa(d.status), Title: d.title}
 }
 
 // Options carries what one answer adds to its kind.
 type Options struct {
+	// Domain is shown on the page. Only a checked hostname belongs here, since the
+	// client picks its Host header.
+	Domain string
 	// RequestID is shown to the visitor so a report can be matched with the log.
 	RequestID string
 	// RetryAfter is sent as Retry-After. Zero takes the kind's default.
@@ -122,16 +153,12 @@ type Options struct {
 // caller sets the ones that describe the connection first.
 func Write(w http.ResponseWriter, r *http.Request, kind Kind, opts Options) {
 	d := definitions[kind]
-	page := AcceptsHTML(r)
+	wantsPage := AcceptsHTML(r)
 
 	body, contentType := d.title+"\n", "text/plain; charset=utf-8"
-	if page {
+	if wantsPage {
 		contentType = "text/html; charset=utf-8"
-		if id := safeRequestID(opts.RequestID); id != "" {
-			body = defaults[kind].withID.Render(d.values(id))
-		} else {
-			body = defaults[kind].static
-		}
+		body = page(kind, opts.Domain, safeRequestID(opts.RequestID))
 	}
 
 	h := w.Header()
@@ -142,7 +169,7 @@ func Write(w http.ResponseWriter, r *http.Request, kind Kind, opts Options) {
 	h.Set("Server", "ODAC")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Add("Vary", "Accept")
-	if page {
+	if wantsPage {
 		h.Set("Content-Security-Policy", contentPolicy)
 	}
 	retry := opts.RetryAfter

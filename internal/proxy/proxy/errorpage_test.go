@@ -14,6 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/gzip"
+	"github.com/klauspost/compress/zstd"
+
 	"odac/internal/proxy/errorpage"
 )
 
@@ -206,5 +210,51 @@ func TestTunnelToAStoppedAppGetsThePage(t *testing.T) {
 	handler.ServeHTTP(rec, browserRequest("/"))
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "<h1>") {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// A failed request leaves through the compressing writers, whose answer must decode to
+// the same page and not keep the Content-Length of the plain one.
+func TestPageIsCompressedOnTheWayOut(t *testing.T) {
+	p, backend := newAltSvcProxy(t, func(http.ResponseWriter, *http.Request) {})
+	backend.Close()
+	decoders := map[string]func(io.Reader) (io.Reader, error){
+		"gzip": func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) },
+		"br":   func(r io.Reader) (io.Reader, error) { return brotli.NewReader(r), nil },
+		"zstd": func(r io.Reader) (io.Reader, error) { return zstd.NewReader(r) },
+	}
+	for _, path := range []string{"/", "/page?x=1", "/app.js"} {
+		request := func(encoding string) *httptest.ResponseRecorder {
+			r := browserRequest(path)
+			r.Header.Set("X-Request-ID", "abc-123")
+			r.Header.Set("Accept-Encoding", encoding)
+			return serveAltSvc(p, r)
+		}
+		plain := request("identity").Body.String()
+		for encoding, decode := range decoders {
+			rec := request(encoding)
+			size, h := rec.Body.Len(), rec.Header()
+			vary := strings.Join(h.Values("Vary"), ",")
+			if rec.Code != http.StatusServiceUnavailable || h.Get("Content-Encoding") != encoding ||
+				h.Get("Content-Length") != "" || !strings.Contains(vary, "Accept-Encoding") || size >= len(plain) {
+				t.Fatalf("%s %s: %d, %d of %d bytes, %v", path, encoding, rec.Code, size, len(plain), h)
+			}
+			body, err := decode(rec.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := io.ReadAll(body); err != nil || string(got) != plain {
+				t.Fatalf("%s %s: decoded to %d bytes, want %d (%v)", path, encoding, len(got), len(plain), err)
+			}
+		}
+	}
+}
+
+func TestUnknownDomainPageNamesTheDomain(t *testing.T) {
+	p, _ := newAltSvcProxy(t, func(http.ResponseWriter, *http.Request) {})
+	r := browserRequest("/")
+	r.Host = "Shop.Unknown.test:80"
+	if rec := serveAltSvc(p, r); !strings.Contains(rec.Body.String(), ">shop.unknown.test<") {
+		t.Fatalf("%d without the domain", rec.Code)
 	}
 }

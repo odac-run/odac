@@ -36,7 +36,7 @@ func TestEveryKindHasACompletePage(t *testing.T) {
 			if rec.Code != status || d.title == "" || d.message == "" {
 				t.Fatalf("kind %d: status %d, definition %+v", kind, rec.Code, d)
 			}
-			if !strings.Contains(body, "<h1>") || !strings.Contains(body, Parse("{{title}}").Render(d.values(""))) {
+			if !strings.Contains(body, "<h1>") || !strings.Contains(body, Parse("{{title}}").Render(d.values("", ""))) {
 				t.Errorf("kind %d: page without its title", kind)
 			}
 			if strings.Contains(body, "{{") || strings.Contains(body, "<!--") {
@@ -113,11 +113,12 @@ func TestAForgedRequestIDIsNotShown(t *testing.T) {
 }
 
 func TestTemplate(t *testing.T) {
-	v := Values{Message: "m", RequestID: `"><b>`, Status: "503", Title: "a & b"}
+	v := Values{Domain: "x.test", Message: "m", RequestID: `"><b>`, Status: "503", Title: "a & b"}
 	for src, want := range map[string]string{
 		"":                          "",
 		"plain":                     "plain",
 		"{{status}}":                "503",
+		"{{domain}}":                "x.test",
 		"<{{ title }}|{{message}}>": "<a &amp; b|m>",
 		"{{request_id}}":            "&#34;&gt;&lt;b&gt;",
 		"a{{x}}b{{status}}c":        "a{{x}}b503c",
