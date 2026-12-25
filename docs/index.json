@@ -33,6 +33,10 @@
         {
           "file": "04-cli-quick-reference.md",
           "title": "CLI Quick Reference"
+        },
+        {
+          "file": "05-hardware-health.md",
+          "title": "Hardware Health"
         }
       ]
     },
