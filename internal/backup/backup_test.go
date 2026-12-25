@@ -927,3 +927,71 @@ func TestBusyHostPostponesAFollowUpWithinALimit(t *testing.T) {
 		t.Fatal("the follow-up was postponed past its limit")
 	}
 }
+
+type failingFreezePlanner struct{ fakePlanner }
+
+var errFreeze = errors.New("freeze ClickHouse tables: increment.txt is empty")
+
+func (p failingFreezePlanner) Plan(ctx context.Context, app consistency.App, run string) (*consistency.Plan, error) {
+	plan, err := p.fakePlanner.Plan(ctx, app, run)
+	if err == nil && app.Name == "events" {
+		plan.Engine = consistency.ClickHouse
+		plan.AddPrepare(func(context.Context) error { return errFreeze }, nil)
+	}
+	return plan, err
+}
+
+func TestFailedFreezeLeavesPostgresBackupAvailable(t *testing.T) {
+	h := newHarness(t)
+	h.app("db")
+	h.app("events")
+	h.m.cfg.Planner = failingFreezePlanner{}
+	rec := h.runNow(h.job("j1", "t1", 60, "db", "events"))
+	if rec.Status != StatusPartial || !strings.Contains(rec.Error, "events: "+errFreeze.Error()) {
+		t.Fatalf("record %+v", rec)
+	}
+	if len(rec.Apps) != 2 {
+		t.Fatalf("apps %+v", rec.Apps)
+	}
+	for _, app := range rec.Apps {
+		switch app.App {
+		case "db":
+			if app.Status != StatusOK || app.Method != MethodDump {
+				t.Errorf("PostgreSQL result %+v", app)
+			}
+		case "events":
+			if app.Status != StatusFailed || app.Error != errFreeze.Error() {
+				t.Errorf("ClickHouse result %+v", app)
+			}
+		default:
+			t.Errorf("unexpected result %+v", app)
+		}
+	}
+	backups := h.run.ops(proto.OpBackup)
+	if len(backups) != 1 || !backups[0].dump || backups[0].labels[labelApps] != "db" || rec.Snapshots == 0 {
+		t.Fatalf("stored %d snapshots with helper calls %+v", rec.Snapshots, backups)
+	}
+}
+
+func TestFailedFreezeLeavesNoSnapshot(t *testing.T) {
+	h := newHarness(t)
+	h.app("events")
+	h.m.cfg.Planner = failingFreezePlanner{}
+	h.live()
+	if _, err := h.m.TakeSnapshot("events"); err != nil {
+		t.Fatal(err)
+	}
+	rec := h.snapshot()
+	if rec.Status != StatusFailed || !strings.Contains(rec.Error, errFreeze.Error()) {
+		t.Fatalf("record %+v", rec)
+	}
+	if len(rec.Apps) != 1 || rec.Apps[0].App != "events" || rec.Apps[0].Status != StatusFailed || rec.Apps[0].Error != errFreeze.Error() {
+		t.Fatalf("apps %+v", rec.Apps)
+	}
+	if points := h.m.SnapshotPoints("events"); len(points) != 0 {
+		t.Fatalf("published points %+v", points)
+	}
+	if calls := h.run.ops(proto.OpBackup); len(calls) != 0 {
+		t.Fatalf("backup helper was invoked: %+v", calls)
+	}
+}
