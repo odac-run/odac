@@ -806,7 +806,7 @@ func (c *Client) RunApp(name string, options RunOptions, buildLog BuildLog, isCa
 	for _, n := range extraNetworks {
 		if err := c.api.NetworkConnect(ctx, n, created.ID, nil); err != nil {
 			c.log.Error("Failed to connect app container %s to network %s: %s", name, n, err.Error())
-			c.api.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
+			c.removeUnstarted(ctx, created.ID)
 			if buildLog != nil {
 				fmt.Fprintf(buildLog, "%s\n", err.Error())
 				buildLog.EndPhase("start_new_container", false)
@@ -817,14 +817,14 @@ func (c *Client) RunApp(name string, options RunOptions, buildLog BuildLog, isCa
 
 	if isCancelled != nil && isCancelled() {
 		c.log.Log("Container creation for %s aborted before starting. Removing created container.", name)
-		c.api.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
+		c.removeUnstarted(ctx, created.ID)
 		return false, nil
 	}
 
 	if err := c.api.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
 		c.log.Error("Failed to start app container %s: %s", name, err.Error())
 		// A green's name is never used again, so what it left stays.
-		c.api.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
+		c.removeUnstarted(ctx, created.ID)
 		return false, err
 	}
 	if buildLog != nil {
@@ -870,7 +870,16 @@ func (c *Client) Stop(name string) {
 	}
 }
 
-// Remove force-removes the container; 404 is silent.
+// removeUnstarted removes an app container that never ran, with the
+// anonymous volumes the engine created for it: nothing wrote to them yet.
+func (c *Client) removeUnstarted(ctx context.Context, id string) {
+	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !client.IsErrNotFound(err) {
+		c.log.Error("Failed to remove container %s: %s", id, err.Error())
+	}
+}
+
+// Remove force-removes the container; 404 is silent. Its anonymous volumes
+// stay: the app ran, so they may hold data of a path nobody mounted.
 func (c *Client) Remove(name string) {
 	if !c.available {
 		return

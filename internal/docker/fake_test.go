@@ -87,8 +87,11 @@ type fakeAPI struct {
 	started     []string
 	stopped     []string
 	removed     []string
-	renamed     [][2]string
-	nextID      int
+	// removedWithVolumes are the removed containers whose anonymous
+	// volumes were to go with them.
+	removedWithVolumes []string
+	renamed            [][2]string
+	nextID             int
 
 	// waitCode per container ID (default 0).
 	waitCodes map[string]int64
@@ -216,10 +219,13 @@ func (f *fakeAPI) ContainerStop(_ context.Context, id string, _ container.StopOp
 	return nil
 }
 
-func (f *fakeAPI) ContainerRemove(_ context.Context, id string, _ container.RemoveOptions) error {
+func (f *fakeAPI) ContainerRemove(_ context.Context, id string, opts container.RemoveOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removed = append(f.removed, id)
+	if opts.RemoveVolumes {
+		f.removedWithVolumes = append(f.removedWithVolumes, id)
+	}
 	return nil
 }
 

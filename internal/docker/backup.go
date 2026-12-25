@@ -634,10 +634,13 @@ func (c *Client) createAttached(ctx context.Context, cfg *container.Config, host
 	return a, nil
 }
 
+// removeContainer takes the container's anonymous volumes with it: the
+// engine creates one per VOLUME of the image that no mount covers, which
+// ODAC's own image and most database images have. Named volumes stay.
 func (c *Client) removeContainer(id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		c.log.Error("Failed to remove backup container %s: %s", id, err.Error())
 	}
 }
