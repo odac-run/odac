@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"odac/internal/api"
+	"odac/internal/apiproto"
 	"odac/internal/logx"
 )
 
@@ -256,36 +257,50 @@ func TestServerAPIRoundTrip(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	call := func(payload string) map[string]json.RawMessage {
+	call := func(network, addr, key, action string, data ...any) map[string]json.RawMessage {
 		t.Helper()
 		var conn net.Conn
 		deadline := time.Now().Add(10 * time.Second)
 		for {
 			var err error
-			conn, err = net.DialTimeout("tcp", apiAddr, time.Second)
+			conn, err = net.DialTimeout(network, addr, time.Second)
 			if err == nil {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("API port never opened: %v", err)
+				t.Fatalf("%s %s: dial %s: %v", network, action, addr, err)
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 		defer conn.Close()
-		if _, err := conn.Write([]byte(payload)); err != nil {
-			t.Fatal(err)
+
+		if data == nil {
+			data = []any{}
 		}
-		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 64*1024)
-		n, _ := conn.Read(buf)
+		payload, err := json.Marshal(apiproto.Request{Auth: key, Action: action, Data: data})
+		if err != nil {
+			t.Fatalf("%s %s: encode request: %v", network, action, err)
+		}
+		// Auth gathers system inventory, including Docker and GPU probes that
+		// can each take two seconds before the Hub request is sent.
+		if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			t.Fatalf("%s %s: set deadline: %v", network, action, err)
+		}
+		if _, err := conn.Write(payload); err != nil {
+			t.Fatalf("%s %s: write request: %v", network, action, err)
+		}
 		var resp map[string]json.RawMessage
-		if err := json.Unmarshal(buf[:n], &resp); err != nil {
-			t.Fatalf("bad response %q: %v", buf[:n], err)
+		if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+			t.Fatalf("%s %s: decode response: %v", network, action, err)
 		}
 		return resp
 	}
+	callTCP := func(action string, data ...any) map[string]json.RawMessage {
+		t.Helper()
+		return call("tcp", apiAddr, auth, action, data...)
+	}
 
-	resp := call(`{"auth":"` + auth + `","action":"dns.list","data":[]}`)
+	resp := callTCP("dns.list")
 	if string(resp["result"]) != "true" {
 		t.Fatalf("dns.list result = %s", resp["result"])
 	}
@@ -295,13 +310,13 @@ func TestServerAPIRoundTrip(t *testing.T) {
 	}
 
 	// app.list is registered since 3.4e; an empty install answers [].
-	resp = call(`{"auth":"` + auth + `","action":"app.list","data":[]}`)
+	resp = callTCP("app.list")
 	if string(resp["result"]) != "true" || string(resp["data"]) != "[]" {
 		t.Errorf("app.list = result %s data %s", resp["result"], resp["data"])
 	}
 
 	// domain.list is registered since 3.5; an empty install answers [].
-	resp = call(`{"auth":"` + auth + `","action":"domain.list","data":[]}`)
+	resp = callTCP("domain.list")
 	if string(resp["result"]) != "true" || string(resp["data"]) != "[]" {
 		t.Errorf("domain.list = result %s data %s", resp["result"], resp["data"])
 	}
@@ -309,7 +324,7 @@ func TestServerAPIRoundTrip(t *testing.T) {
 	// auth is registered now (3.6): the dead ODAC_HUB_URL answers the
 	// Node-parity connection-refused shape {result:false, message:null,
 	// data:{}} (the thrown Error instance stringifies to {}).
-	resp = call(`{"auth":"` + auth + `","action":"auth","data":["e2ecode123"]}`)
+	resp = callTCP("auth", "e2ecode123")
 	if string(resp["result"]) != "false" || string(resp["message"]) != "null" || string(resp["data"]) != "{}" {
 		t.Errorf("auth = result %s message %s data %s", resp["result"], resp["message"], resp["data"])
 	}
@@ -317,12 +332,12 @@ func TestServerAPIRoundTrip(t *testing.T) {
 	// Every Node action is registered as of 3.7 — a fabricated name is the
 	// unknown-action probe now (Node answers the same for any unknown name).
 	// `update` itself is NOT probed here: it would docker-pull for real.
-	resp = call(`{"auth":"` + auth + `","action":"no.such.action","data":[]}`)
+	resp = callTCP("no.such.action")
 	if string(resp["message"]) != `"unknown_action"` {
 		t.Errorf("unregistered action = %s", resp["message"])
 	}
 
-	resp = call(`{"auth":"nope","action":"dns.list","data":[]}`)
+	resp = call("tcp", apiAddr, "nope", "dns.list")
 	if string(resp["message"]) != `"unauthorized"` {
 		t.Errorf("bad auth = %s", resp["message"])
 	}
@@ -331,25 +346,9 @@ func TestServerAPIRoundTrip(t *testing.T) {
 	// listener, so an answering TCP port does not mean it is there yet.
 	if runtime.GOOS != "windows" {
 		sock := filepath.Join(home, ".odac", "run", "api.sock")
-		var conn net.Conn
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			var err error
-			if conn, err = net.Dial("unix", sock); err == nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("unix dial: %v", err)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		defer conn.Close()
-		conn.Write([]byte(`{"auth":"` + auth + `","action":"dns.list","data":[]}`))
-		conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		buf := make([]byte, 64*1024)
-		n, _ := conn.Read(buf)
-		if !strings.Contains(string(buf[:n]), `"result":true`) {
-			t.Errorf("unix socket reply = %s", buf[:n])
+		resp = call("unix", sock, auth, "dns.list")
+		if string(resp["result"]) != "true" {
+			t.Errorf("unix dns.list result = %s", resp["result"])
 		}
 	}
 }
