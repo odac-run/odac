@@ -234,6 +234,10 @@ type smartReport struct {
 	Serial string `json:"serial_number"`
 	Status struct {
 		Passed *bool `json:"passed"`
+		SCSI   struct {
+			ASC  int `json:"asc"`
+			ASCQ int `json:"ascq"`
+		} `json:"scsi"`
 	} `json:"smart_status"`
 	Endurance struct {
 		Used *int64 `json:"current_percent"`
@@ -297,7 +301,9 @@ func parseSmart(name string, raw []byte, status int) (smartDisk, bool) {
 		disk.used = report.Endurance.Used
 	case "SCSI":
 		disk.kind = "scsi"
-		disk.passed = report.Status.Passed
+		if !report.scsiClimate() {
+			disk.passed = report.Status.Passed
+		}
 		disk.reallocated = report.GrownDefects
 		disk.used = report.Endurance.Used
 	default:
@@ -309,6 +315,14 @@ func parseSmart(name string, raw []byte, status int) (smartDisk, bool) {
 	}
 	disk.id = smartID(report.Model, report.Serial)
 	return disk, true
+}
+
+// scsiClimate reports whether a SCSI drive's warning is about its surroundings
+// (temperature, humidity). smartctl calls any warning a failed health check, but
+// this one says nothing about the drive's condition.
+func (r smartReport) scsiClimate() bool {
+	s := r.Status.SCSI
+	return s.ASC == 0x0b && (s.ASCQ == 0x01 || s.ASCQ >= 0x0a && s.ASCQ <= 0x11)
 }
 
 // smartSectorNames are the names under which an attribute id really counts bad

@@ -91,6 +91,13 @@ func TestParseSmart(t *testing.T) {
 			"smart_status":{"passed":false,"scsi":{"asc":93,"ascq":16}},"scsi_grown_defect_list":311}`, 8,
 			`{"name":"sda","kind":"scsi","passed":false,"reallocated":311}`},
 
+		{"hot SAS", `{"device":{"protocol":"SCSI"},"model_name":"M","serial_number":"S",
+			"smart_status":{"passed":false,"scsi":{"asc":11,"ascq":1}},"scsi_grown_defect_list":0}`, 8,
+			`{"name":"sda","kind":"scsi","reallocated":0}`},
+		{"SAS self-test warning", `{"device":{"protocol":"SCSI"},"model_name":"M","serial_number":"S",
+			"smart_status":{"passed":false,"scsi":{"asc":11,"ascq":3}}}`, 8,
+			`{"name":"sda","kind":"scsi","passed":false}`},
+
 		{"asleep", `{}`, smartAsleepExit, `{"name":"sda","asleep":true}`},
 
 		{"volume without SMART", smartFixture(t, "scsi-no-smart"), 0, ""},
