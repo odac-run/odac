@@ -30,6 +30,19 @@ An engine is recognized from the recipe's declaration first, then from the image
 
 **Credentials** are read from the app's environment and reach the dump tool only on its standard input, never on its command line or in its environment, which `docker inspect` and `ps` would show. A PostgreSQL password that exists only in a file (`POSTGRES_PASSWORD_FILE`) cannot be read, and that database is backed up as files with a warning.
 
+### ClickHouse FREEZE Counter
+
+Some ClickHouse versions fail to freeze MergeTree parts when the server's `shadow/increment.txt` is empty. ODAC marks the ClickHouse backup or snapshot as failed. The ClickHouse error identifies the counter's path inside the container.
+
+For an affected version, repair the counter during a maintenance window:
+
+1. Identify the volume holding the counter and all disks the server uses for frozen parts. Stop every ClickHouse process that can write to those locations and keep it stopped during the repair.
+2. Verify the counter is an empty regular file at the reported location, using the actual volume and checking that the path has no symbolic links. Preserve the empty file and its metadata for rollback. Keep all existing shadow directories.
+3. Find the largest existing numeric backup directory name under `shadow/` across the relevant disks. Restore the last known good counter value if it is at least that large, or use the largest verified numeric name. Use zero as the lower bound only after verifying that no numeric backup exists. If any disk cannot be inspected or the server has too few remaining signed 64-bit counter values for the new backup, stop and contact your ClickHouse support provider.
+4. Write the verified counter value as a decimal integer followed by a newline, preserving the file owner and permissions. Restart ClickHouse and rerun the failed operation. Check that it produced a new restore point.
+
+For a server with the upstream repair, ClickHouse handles the empty counter through its own FREEZE implementation. See [ClickHouse issue #105719](https://github.com/ClickHouse/ClickHouse/issues/105719) for the affected behavior and fix status.
+
 ### Declaring an Engine or a Hook
 An app whose image name is not recognized, or one with its own storage engine, can say how to read it in its recipe's `backup` member:
 

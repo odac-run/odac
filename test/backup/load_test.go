@@ -212,8 +212,7 @@ func TestLoadClickHouse(t *testing.T) {
 	t.Parallel()
 	const image = "clickhouse/clickhouse-server:24.8"
 	e := setup(t, image)
-	envs := []string{"CLICKHOUSE_PASSWORD=" + password}
-	db := start(t, image, envs)
+	db := startClickHouse(t, image, password)
 	query := func(c, q string) (string, error) {
 		out, err := exec.Command("docker", "exec", c, "clickhouse-client", "--password", password, "--multiquery", "--query", q).CombinedOutput()
 		return string(out), err
@@ -226,6 +225,42 @@ func TestLoadClickHouse(t *testing.T) {
 	}
 	a := app(t, db, image, nil, consistency.Volume{Host: "/srv/ch", Container: "/var/lib/clickhouse"})
 	p := e.planner(t, consistency.Config{})
+	ctx := context.Background()
+	if out, err := query(db, "ALTER TABLE shop.events FREEZE; ALTER TABLE shop.events FREEZE WITH NAME 'keep'"); err != nil {
+		t.Fatalf("seed existing freezes: %v\n%s", err, out)
+	}
+	const shadow = "/var/lib/clickhouse/shadow"
+	const counter = shadow + "/increment.txt"
+	dockerCmd(t, nil, "exec", db, "truncate", "-s", "0", counter)
+	for _, run := range []string{"backup", "snapshot"} {
+		pl, err := p.Plan(ctx, a, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pl.Prepare(ctx); err == nil || !strings.Contains(err.Error(), "empty ClickHouse FREEZE counter") {
+			t.Fatalf("%s prepare: %v", run, err)
+		}
+		if err := pl.Finish(ctx); err != nil {
+			t.Fatal(err)
+		}
+		dockerCmd(t, nil, "exec", db, "test", "-f", counter)
+		dockerCmd(t, nil, "exec", db, "test", "!", "-s", counter)
+	}
+	for _, name := range []string{"1", "keep"} {
+		dockerCmd(t, nil, "exec", db, "test", "-d", shadow+"/"+name)
+	}
+
+	// Exercise the documented offline repair using the highest existing ID.
+	dockerCmd(t, nil, "stop", db)
+	dockerCmd(t, strings.NewReader("1\n"), "run", "--rm", "-i", "--volumes-from", db,
+		"--user", "0:0", "--entrypoint", "/bin/sh", image, "-c", `cat > "$1"`, "sh", counter)
+	dockerCmd(t, nil, "start", db)
+	waitFor(t, "restarted clickhouse", func() bool { _, err := query(db, "SELECT 1"); return err == nil })
+	if out, err := query(db, "ALTER TABLE shop.events FREEZE"); err != nil {
+		t.Fatalf("freeze after repair: %v\n%s", err, out)
+	}
+	dockerCmd(t, nil, "exec", db, "test", "-d", shadow+"/2")
+
 	pl := mustPlan(t, p, a)
 	if err := pl.Prepare(context.Background()); err != nil {
 		t.Fatal(err)
@@ -236,9 +271,12 @@ func TestLoadClickHouse(t *testing.T) {
 	}
 	parts := t.TempDir()
 	dockerCmd(t, nil, "cp", db+":/var/lib/clickhouse/shadow/odac_run_1/.", parts)
-	pl.Finish(context.Background())
+	if err := pl.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
 
-	fresh := start(t, image, envs)
+	dockerCmd(t, nil, "stop", db)
+	fresh := startClickHouse(t, image, password)
 	fa := app(t, fresh, image, nil, consistency.Volume{Host: "/srv/ch", Container: "/var/lib/clickhouse"})
 	e.load(t, p, fa, "clickhouse", consistency.Consistent, out)
 	l, err := p.Load(context.Background(), fa, "clickhouse", consistency.Consistent)
@@ -270,8 +308,8 @@ func TestLoadClickHouse(t *testing.T) {
 	if err := l.Attach(context.Background(), attach); err != nil {
 		t.Fatal(err)
 	}
-	got, err := query(fresh, "SELECT count() FROM shop.events; SELECT count() FROM shop.notes")
-	if err != nil || got != "1010\n2\n" {
+	got, err := query(fresh, "SELECT count(), sum(id), uniqExact(id), countIf(s = 'x') FROM shop.events; SELECT groupArray(id) FROM (SELECT id FROM shop.notes ORDER BY id)")
+	if err != nil || got != "1010\t509545\t1010\t10\n[1,2]\n" {
 		t.Fatalf("restored %q, %v", got, err)
 	}
 }

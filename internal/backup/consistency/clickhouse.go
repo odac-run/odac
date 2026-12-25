@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,7 +210,7 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 		plan.AddPrepare(func(ctx context.Context) error {
 			for _, q := range freezes {
 				if _, err := p.cfg.Prober.Run(ctx, client("--query="+q).spec(app)); err != nil {
-					return fmt.Errorf("consistency: freeze ClickHouse tables: %s", mask(err.Error(), []string{pw}))
+					return clickHouseFreezeError(err, pw)
 				}
 			}
 			return nil
@@ -255,6 +257,17 @@ func (p *Planner) planClickHouse(ctx context.Context, app App, vols []Volume, ru
 	}
 	plan.Dump = &Dump{Name: "clickhouse", File: "clickhouse.sql", Consistency: Consistent, Spec: spec}
 	return covered, nil
+}
+
+var chEmptyFreezeCounter = regexp.MustCompile(`\bCode: 32\.[^\r\n]*\bFile /(?:[^\r\n]*/)?shadow/increment\.txt is empty\.`)
+
+func clickHouseFreezeError(err error, password string) error {
+	message := mask(err.Error(), []string{password})
+	var commandErr *CommandError
+	if errors.As(err, &commandErr) && chEmptyFreezeCounter.MatchString(commandErr.Msg) {
+		return fmt.Errorf("consistency: freeze ClickHouse tables: empty ClickHouse FREEZE counter (shadow/increment.txt). Stop ClickHouse and restore a verified counter value before retrying; see ClickHouse FREEZE counter in the ODAC backup documentation. %s", message)
+	}
+	return fmt.Errorf("consistency: freeze ClickHouse tables: %s", message)
 }
 
 // chArgMax keeps one --query argument well inside Linux's limit on a

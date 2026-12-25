@@ -578,6 +578,30 @@ func TestClickHouse(t *testing.T) {
 	}
 }
 
+func TestClickHouseFreezeError(t *testing.T) {
+	const diagnostic = "Received exception from server. Code: 32. DB::Exception: File /var/lib/clickhouse/shadow/increment.txt is empty. You must fill it manually with appropriate value. (ATTEMPT_TO_READ_AFTER_EOF)"
+	for _, tc := range []struct {
+		name       string
+		err        error
+		actionable bool
+	}{
+		{"empty shadow counter", &CommandError{Msg: diagnostic + " test-password"}, true},
+		{"unrelated code 32", &CommandError{Msg: "Code: 32. DB::Exception: Attempt to read after eof"}, false},
+		{"other empty counter", &CommandError{Msg: "Code: 32. DB::Exception: File /var/lib/clickhouse/replica/increment.txt is empty."}, false},
+		{"different code", &CommandError{Msg: strings.Replace(diagnostic, "Code: 32.", "Code: 33.", 1)}, false},
+		{"infrastructure failure", errors.New(diagnostic), false},
+		{"canceled", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := clickHouseFreezeError(tc.err, "test-password").Error()
+			if strings.Contains(got, "test-password") || strings.Contains(got, "restore a verified counter value") != tc.actionable ||
+				!strings.Contains(got, mask(tc.err.Error(), []string{"test-password"})) {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
 func TestHook(t *testing.T) {
 	f := &fakeProber{answer: has()}
 	app := App{

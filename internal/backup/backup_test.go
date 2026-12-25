@@ -928,26 +928,55 @@ func TestBusyHostPostponesAFollowUpWithinALimit(t *testing.T) {
 	}
 }
 
-type failingFreezePlanner struct{ fakePlanner }
+type failingFreezePlanner struct {
+	fakePlanner
+	clickhouse *consistency.Planner
+}
 
-var errFreeze = errors.New("freeze ClickHouse tables: increment.txt is empty")
+const freezeDiagnosis = "empty ClickHouse FREEZE counter"
 
 func (p failingFreezePlanner) Plan(ctx context.Context, app consistency.App, run string) (*consistency.Plan, error) {
-	plan, err := p.fakePlanner.Plan(ctx, app, run)
-	if err == nil && app.Name == "events" {
-		plan.Engine = consistency.ClickHouse
-		plan.AddPrepare(func(context.Context) error { return errFreeze }, nil)
+	if app.Name == "events" {
+		return p.clickhouse.Plan(ctx, app, run)
 	}
-	return plan, err
+	return p.fakePlanner.Plan(ctx, app, run)
+}
+
+type emptyCounterProber struct{}
+
+func (emptyCounterProber) Run(_ context.Context, spec docker.DumpSpec) ([]byte, error) {
+	query := spec.Cmd[len(spec.Cmd)-1]
+	switch {
+	case strings.Contains(query, "system.disks"):
+		return []byte(`{"k":"disk","name":"default","path":"/var/lib/clickhouse/","type":"Local"}` + "\n" +
+			`{"k":"db","name":"default","engine":"Atomic"}` + "\n" +
+			`{"k":"table","db":"default","name":"events","engine":"MergeTree"}`), nil
+	case strings.Contains(query, " FREEZE WITH NAME "):
+		return nil, &consistency.CommandError{Msg: "Code: 32. DB::Exception: File /var/lib/clickhouse/shadow/increment.txt is empty."}
+	}
+	return nil, nil
+}
+
+func useEmptyCounter(h *harness) {
+	h.t.Helper()
+	app := h.apps.apps["events"]
+	app.Image = "clickhouse/clickhouse-server:24.8"
+	app.Volumes[0].Container = "/var/lib/clickhouse"
+	h.apps.apps["events"] = app
+	clickhouse, err := consistency.NewPlanner(consistency.Config{Prober: emptyCounterProber{}, AvailableMemory: func() (int64, error) { return 8 << 30, nil }})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.m.cfg.Planner = failingFreezePlanner{clickhouse: clickhouse}
 }
 
 func TestFailedFreezeLeavesPostgresBackupAvailable(t *testing.T) {
 	h := newHarness(t)
 	h.app("db")
 	h.app("events")
-	h.m.cfg.Planner = failingFreezePlanner{}
+	useEmptyCounter(h)
 	rec := h.runNow(h.job("j1", "t1", 60, "db", "events"))
-	if rec.Status != StatusPartial || !strings.Contains(rec.Error, "events: "+errFreeze.Error()) {
+	if rec.Status != StatusPartial || !strings.Contains(rec.Error, "events:") || !strings.Contains(rec.Error, freezeDiagnosis) {
 		t.Fatalf("record %+v", rec)
 	}
 	if len(rec.Apps) != 2 {
@@ -960,7 +989,7 @@ func TestFailedFreezeLeavesPostgresBackupAvailable(t *testing.T) {
 				t.Errorf("PostgreSQL result %+v", app)
 			}
 		case "events":
-			if app.Status != StatusFailed || app.Error != errFreeze.Error() {
+			if app.Status != StatusFailed || !strings.Contains(app.Error, freezeDiagnosis) {
 				t.Errorf("ClickHouse result %+v", app)
 			}
 		default:
@@ -976,16 +1005,16 @@ func TestFailedFreezeLeavesPostgresBackupAvailable(t *testing.T) {
 func TestFailedFreezeLeavesNoSnapshot(t *testing.T) {
 	h := newHarness(t)
 	h.app("events")
-	h.m.cfg.Planner = failingFreezePlanner{}
+	useEmptyCounter(h)
 	h.live()
 	if _, err := h.m.TakeSnapshot("events"); err != nil {
 		t.Fatal(err)
 	}
 	rec := h.snapshot()
-	if rec.Status != StatusFailed || !strings.Contains(rec.Error, errFreeze.Error()) {
+	if rec.Status != StatusFailed || !strings.Contains(rec.Error, freezeDiagnosis) {
 		t.Fatalf("record %+v", rec)
 	}
-	if len(rec.Apps) != 1 || rec.Apps[0].App != "events" || rec.Apps[0].Status != StatusFailed || rec.Apps[0].Error != errFreeze.Error() {
+	if len(rec.Apps) != 1 || rec.Apps[0].App != "events" || rec.Apps[0].Status != StatusFailed || !strings.Contains(rec.Apps[0].Error, freezeDiagnosis) {
 		t.Fatalf("apps %+v", rec.Apps)
 	}
 	if points := h.m.SnapshotPoints("events"); len(points) != 0 {
