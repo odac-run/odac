@@ -99,6 +99,9 @@ type Info struct {
 	// probed once, nil when unknown.
 	virtualOnce sync.Once
 	virtual     *bool
+
+	// smartMu admits one disk health round at a time (see smart.go).
+	smartMu sync.Mutex
 }
 
 // New builds an Info. Both seams may be nil: engine then reports false and

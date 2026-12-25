@@ -19,6 +19,7 @@ LABEL description="Odac Server - Next-Gen hosting platform with DNS, SSL, Mail &
 # Runtime dependencies:
 #   docker-cli / docker-cli-compose — container management (odac monitor shells
 #     out to `docker`; everything else goes through the socket API)
+#   smartmontools — smartctl, which reads the physical disks' SMART health
 #   sqlite — CLI for inspecting the mail database (the server itself uses a
 #     pure-Go driver and does not need it)
 #   ca-certificates — outbound TLS (hub, ACME, image pulls)
@@ -26,6 +27,7 @@ LABEL description="Odac Server - Next-Gen hosting platform with DNS, SSL, Mail &
 RUN apk add --no-cache \
     docker-cli \
     docker-cli-compose \
+    smartmontools \
     sqlite \
     ca-certificates \
     tzdata

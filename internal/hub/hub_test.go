@@ -1722,7 +1722,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"app.port.set", "app.redeploy", "app.restart", "app.start",
 		"app.stats", "app.stop",
 		"app.volumes.set", "dns.add", "dns.delete", "dns.list", "domain.add",
-		"domain.delete", "domain.list", "proxy.tunnel", "system.info", "system.stats",
+		"domain.delete", "domain.list", "proxy.tunnel", "system.info", "system.stats", "disk.health",
 		"app.logs.on", "app.logs.off", "app.build_logs.on", "app.build_logs.off",
 		"terminal.open", "terminal.close", "mail.create", "mail.delete", "mail.list",
 		"mail.password", "system.update", "domain.mtls.set", "domain.mtls.cert.issue",
@@ -1761,6 +1761,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"domain.mtls.cert.list": 30 * time.Minute,
 		"mail.list":             60 * time.Minute,
 		"system.info":           60 * time.Minute, "system.stats": 60 * time.Second,
+		"disk.health": 60 * time.Minute,
 	}
 	for name, want := range intervals {
 		if got := fx.h.commands[name].interval; got != want {
@@ -1829,6 +1830,50 @@ func TestSystemStatsUnavailable(t *testing.T) {
 	fx.h.deps.SysStats = nil
 	if _, err := fx.h.commands["system.stats"].fn(nil); err == nil {
 		t.Fatal("system.stats should fail when SysStats is nil")
+	}
+}
+
+// A slow disk must hold up neither the connection's first messages nor the
+// other tasks.
+func TestDiskHealthDoesNotBlockOtherTasks(t *testing.T) {
+	fx := newHubFixture(t)
+	release := make(chan struct{})
+	fx.h.deps.DiskHealth = func() []any {
+		<-release
+		return []any{jscanon.Obj{{K: "name", V: "sda"}, {K: "kind", V: "ata"}}}
+	}
+	for _, name := range fx.connect() {
+		if name == "disk.health" {
+			t.Fatal("disk.health is among the first messages")
+		}
+	}
+	fx.h.mu.Lock()
+	fx.h.commands["disk.health"].lastRun = time.Time{}
+	fx.h.commands["system.stats"].lastRun = time.Time{}
+	fx.h.mu.Unlock()
+
+	fx.h.Check()
+	if got := str(fx.cloud.next(t)["type"]); got != "system.stats" {
+		t.Fatalf("first message = %q, want system.stats", got)
+	}
+	close(release)
+	msg := fx.cloud.next(t)
+	if got := str(msg["type"]); got != "disk.health" {
+		t.Fatalf("second message = %q, want disk.health", got)
+	}
+	disks, _ := pmap(msg["data"])["data"].([]any)
+	if len(disks) != 1 || str(pmap(disks[0])["name"]) != "sda" {
+		t.Errorf("payload: %v", msg["data"])
+	}
+}
+
+func TestDiskHealthSendsNothingWithoutDisks(t *testing.T) {
+	fx := newHubFixture(t)
+	for _, read := range []func() []any{nil, func() []any { return nil }} {
+		fx.h.deps.DiskHealth = read
+		if res, err := fx.h.commands["disk.health"].fn(nil); res != nil || err != nil {
+			t.Errorf("got %v, %v", res, err)
+		}
 	}
 }
 

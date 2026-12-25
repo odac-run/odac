@@ -192,7 +192,10 @@ type Deps struct {
 	Analytics AnalyticsService
 	SysInfo   func() jscanon.Obj
 	SysStats  func() jscanon.Obj
-	SysUpdate func() (any, error)
+	// DiskHealth reads the physical disks' SMART data, one entry per disk. It
+	// may take minutes, and is empty when there is nothing to report.
+	DiskHealth func() []any
+	SysUpdate  func() (any, error)
 }
 
 // command mirrors one entry of Node's this.commands table.
@@ -1025,6 +1028,22 @@ func (h *Hub) buildCommands() {
 			return api.Res(true, h.deps.SysStats()), nil
 		},
 		interval: 60 * time.Second,
+	})
+	// Not among onConnect's tasks: those run one after another, and a slow disk
+	// would hold up the rest. Its first round comes from Check, on its own
+	// goroutine.
+	h.register("disk.health", &command{
+		fn: func(any) (any, error) {
+			if h.deps.DiskHealth == nil {
+				return nil, nil
+			}
+			disks := h.deps.DiskHealth()
+			if len(disks) == 0 {
+				return nil, nil
+			}
+			return api.Res(true, disks), nil
+		},
+		interval: 60 * time.Minute,
 	})
 	h.register("app.logs.on", &command{fn: h.logsOn})
 	h.register("app.logs.off", &command{fn: h.logsOff})

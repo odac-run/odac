@@ -182,14 +182,15 @@ func main() {
 		hubURL = hub.DefaultURL
 	}
 	hubDeps := hub.Deps{
-		DNS:       dnsSvc,
-		Domain:    domainSvc,
-		MTLS:      mtlsSvc,
-		Proxy:     proxySvc,
-		Mail:      mailSvc,
-		Analytics: analyticsSvc,
-		SysInfo:   sysInfo.Get,
-		SysStats:  sysInfo.Stats,
+		DNS:        dnsSvc,
+		Domain:     domainSvc,
+		MTLS:       mtlsSvc,
+		Proxy:      proxySvc,
+		Mail:       mailSvc,
+		Analytics:  analyticsSvc,
+		SysInfo:    sysInfo.Get,
+		SysStats:   sysInfo.Stats,
+		DiskHealth: sysInfo.DiskHealth,
 		SysUpdate: func() (any, error) {
 			r, err := upd.Start()
 			if err != nil {
