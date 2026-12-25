@@ -32,7 +32,9 @@ An engine is recognized from the recipe's declaration first, then from the image
 
 ### ClickHouse FREEZE Counter
 
-Some ClickHouse versions fail to freeze MergeTree parts when the server's `shadow/increment.txt` is empty. ODAC marks the ClickHouse backup or snapshot as failed. The ClickHouse error identifies the counter's path inside the container.
+Some ClickHouse versions fail to freeze MergeTree parts when the server's `shadow/increment.txt` is empty. ODAC marks the ClickHouse backup or snapshot as failed. For this failure, ClickHouse reports `ATTEMPT_TO_READ_AFTER_EOF` (code 32) and says that the file ending in `shadow/increment.txt` is empty. The error identifies its path inside the container.
+
+Check `odac backup history` for the status and error of each application in a partial run. Applications marked `ok` completed their copy. Use `odac backup points` to see which copies are available to restore. For a failed manual snapshot, use `odac snapshot history --app <app>` to see the error. A failed snapshot creates no restore point.
 
 For an affected version, repair the counter during a maintenance window:
 

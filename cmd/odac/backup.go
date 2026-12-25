@@ -1143,10 +1143,23 @@ func (a *app) backupHistory(args []string) int {
 			}
 		}
 		var notes []string
-		if r.Error != "" {
-			notes = append(notes, r.Error)
+		runError := r.Error
+		for _, app := range r.Apps {
+			if app.Error != "" && runError == app.App+": "+app.Error {
+				runError = ""
+			}
+		}
+		if runError != "" {
+			notes = append(notes, runError)
 		}
 		for _, app := range r.Apps {
+			if app.Status != "" && (r.Status != "ok" || app.Status != "ok") {
+				note := app.App + " (" + app.Status + ")"
+				if app.Error != "" {
+					note += ": " + app.Error
+				}
+				notes = append(notes, note)
+			}
 			for _, w := range app.Warnings {
 				notes = append(notes, app.App+": "+w.Message)
 			}
