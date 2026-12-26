@@ -60,7 +60,7 @@ odac app create
 Connect your servers to **ODAC Cloud** for a unified dashboard experience. Manage multiple servers, view aggregated metrics, and deploy apps from a single interface.
 
 <p align="center">
-  <img src="https://odac.run/assets/img/github/odac/panel.gif?v=1" width="800" alt="ODAC Cloud demo: a GitHub repository is dragged onto a canvas full of apps, its build log streams, and the app goes live with its domain, CPU and RAM">
+  <img src="https://odac.run/assets/img/github/odac/panel.gif?v=1" width="800" alt="Drag a GitHub repository onto the ODAC Cloud canvas, follow the build, then see the running app’s domain, CPU and memory usage.">
 </p>
 
 Sign in at [app.odac.run](https://app.odac.run), create a project, and run the install command it shows on your server to connect it.
