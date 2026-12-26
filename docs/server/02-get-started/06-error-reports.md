@@ -6,7 +6,9 @@ When something in ODAC itself fails, ODAC can tell its developers, so the error 
 odac report on
 ```
 
-`odac auth` also asks once, when you run it in a terminal. Pressing Enter means no, and a script is never asked. Reports go to ODAC Cloud, so a server that is not linked sends none.
+You can also turn them on in ODAC Cloud: open **Servers**, click the server, then **Settings**, and choose **On** next to **Error reports**.
+
+The installer and `odac auth` ask as well, until you have answered once. Pressing Enter means no, and nobody is asked where there is no terminal, for example in a script. Reports go to ODAC Cloud, so a server that is not linked sends none.
 
 ### What Is Reported
 
@@ -67,7 +69,11 @@ A report has no field any of these could be written to. It travels over the conn
 odac report show
 ```
 
-This prints the reports that wait and the last 20 that were sent, exactly as they leave the server. The same error is counted in one report instead of being sent again and again. ODAC sends a new batch at most once an hour and no more than 100 reports a day.
+ODAC Cloud shows the same list in the server's settings under **See what was sent**. The command prints the reports that wait and the last 20 that were sent, exactly as they leave the server. The same error is counted in one report instead of being sent again and again. ODAC sends a new batch at most once an hour and no more than 100 reports a day.
+
+### If the Installation Stops Halfway
+
+If you said yes in the installer and the installation then fails, the installer sends the step it stopped at, the exit code, the name of the operating system and the CPU architecture. This is counted and not linked to you or your server.
 
 ### Turn It Off
 
@@ -75,6 +81,6 @@ This prints the reports that wait and the last 20 that were sent, exactly as the
 odac report off
 ```
 
-Reports that wait are deleted. While reports are off, ODAC sends nothing and deletes the traces of a crash without reading them.
+Reports that wait are deleted. Reports ODAC Cloud already has are deleted after 90 days, or as soon as you remove the server from ODAC Cloud. While reports are off, ODAC sends nothing and deletes the traces of a crash without reading them.
 
 To keep reports off whatever is chosen with the command or in ODAC Cloud, set the environment variable `ODAC_REPORTS=off` on the ODAC container.

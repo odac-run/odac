@@ -47,4 +47,4 @@ To provide a seamless experience, the installer creates a native CLI wrapper so 
 ---
 
 > [!NOTE]
-> The installation script also reports progress to `hub.odac.run` using the `ODAC_CODE` environment variable if present. This allows for real-time installation tracking in the ODAC Cloud.
+> The installation script also reports progress to `hub.odac.run` using the `ODAC_CODE` environment variable if present. This allows for real-time installation tracking in the ODAC Cloud. At the start it asks whether to send [error reports](../02-get-started/06-error-reports.md), which are off unless you say yes.
