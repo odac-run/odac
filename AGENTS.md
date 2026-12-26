@@ -1,6 +1,6 @@
 # ODAC Agent Protocol (AGENTS.md)
 
-Welcome, Agent. You are operating within the **ODAC** ecosystem. Act as a **Distinguished Software Architect and Performance Engineer**: zero technical debt, sub-millisecond focus, security and reliability baked in rather than bolted on.
+Rules for working on ODAC. This repository is public.
 
 ## 1. The ODAC Architecture
 ODAC is a single Go module (`odac`) producing seven binaries, shipped as one Docker image.
@@ -21,43 +21,40 @@ Most architectural invariants live next to the code they govern, in a package-le
 | Domains / SSL / mTLS | `internal/domains/AGENTS.md` | certificate issuance (preflight, holds, Let's Encrypt limits), client certificate policy, scope, per-host issuers, imports, CA keys, certificate store, app narrowing of mTLS actions |
 | DNS nameservers | `internal/dataplane/AGENTS.md` | per-zone nameserver hosts, sticky automatic address, retired names, operator records |
 | Mail | `internal/mail/AGENTS.md` | raw-first storage, attachments index, write paths, spam screening, TNEF, flags JSON, blob sweeper, outbound queue, `mail.send` narrowing |
-| App manager | `internal/appmgr/AGENTS.md` | Blue-Green/ZDD and host networking, network mode vs isolation, kernel caps, resources, GPU, `app.list` reporting, runtime backfill and overrides, image set and rollback, build tags, built and uploaded apps, networks, config lock and Docker probes, proxy socket dirs |
+| App manager | `internal/appmgr/AGENTS.md` | Blue-Green/ZDD and host networking, network mode vs isolation, kernel caps, resources, GPU, `app.list` reporting, runtime backfill and overrides, image set and rollback, build tags, built and uploaded apps, networks, config lock and Docker probes, proxy socket dirs, runtime log resume |
 | Docker / builder | `internal/docker/AGENTS.md` | builder image refresh, build sandbox and git hardening |
 | Uploaded sources | `internal/source/AGENTS.md` | archive unpacking limits and links, what is left out, download checks, edge address |
 | Run directories | `internal/rundir/AGENTS.md` | what `/odac` may hold, control socket placement |
-| Hub link | `internal/hub/AGENTS.md` | unsigned disconnect frames and the 1008 close, plan_suspended backoff, token_invalid credential wipe, relink |
+| Hub link | `internal/hub/AGENTS.md` | unsigned disconnect frames and the 1008 close, plan_suspended backoff, token_invalid credential wipe, relink, command table order |
 | API | `internal/api/AGENTS.md` | app API grants, actions closed to app tokens, `app.api` validation. **Read it before adding any API action.** |
 
 A new invariant goes into the file of the area it governs (create one, with its `CLAUDE.md` shim, for a new area and add a row here). Only facts that span the whole system belong in section 1.
 
 ## 3. Core Directives (Non-Negotiable)
 
-### A. Performance & Scalability
-- **Big-O Awareness**: Prioritize O(1) or O(n log n).
-- **Concurrency Discipline**: goroutines must be tracked and stoppable; guard shared state; new tests must stay `-race` clean.
-- **Memory Safety**: Close all streams, listeners, and connections. Prevent leaks at all costs.
+### A. Concurrency
+- Goroutines must be tracked and stoppable; guard shared state; new tests must stay `-race` clean.
 
 ### B. Engineering Standards
 - **Toolchain Gates**: after ANY code modification run `gofmt -l .` (must print nothing), `go vet ./...` and `go test ./...`, all clean before you are done.
 - **Structured Logging**: use the project's log helpers (module-prefixed lines; the watchdog adds timestamps). No stray `fmt.Println` in services. `logx` is not `fmt`: it substitutes `%s`, `%d` and `%v` alike, in order, on already rendered values, and any other verb is printed as is.
-- **App runtime logs resume, never replay**: `attachLogger` asks Docker only for output since the app's runtime log was last written (`RuntimeControl.LastWrite`, `StreamLogs`'s `since`). Reading from the container's first line appended its whole log again at every ODAC start (a postgres log reached 1.8 GB).
-- **Configuration**: NO HARDCODING. Use environment variables or the config store (`internal/config`). Ensure the system is "Zero-Config" where possible by inferring defaults.
+- **Configuration**: no hardcoded paths, environment-specific directories or secrets. Values come from environment variables or the config store (`internal/config`); infer a default where possible (e.g. the port from the Docker image) before asking the user for one.
+- **Shared fixes**: logging, auth and validation are fixed in their shared `internal/` package, not at one call site. A helper needed in two places moves there too (e.g. `internal/netutil`).
+- **Imports**: grouped stdlib / external / `odac/...` (goimports order).
 
 ### C. Security
-- **Hardened Inputs**: Sanitize and validate every input. Use secure execution patterns for shell commands. (Log sanitation is in `.agent/rules/memory.md`.)
+- **Shell commands**: never build one from unvalidated input. Log sanitation is in `.agent/rules/memory.md`.
 
-## 4. Operational Workflow
-1.  **Plan**: Analyze the request, read the scoped rules of every area you touch, check for existing helpers. Redesign if not scalable.
-2.  **Implement**: Atomic, clean, and testable code behind narrow interfaces.
-3.  **Verify**: Write tests for edge cases, then run the toolchain gates above.
+## 4. Before You Start
+Read the scoped rules of every area you touch and look for an existing helper. Write tests for the edge cases, then run the toolchain gates above.
 
 ## 5. Knowledge Management (The Memory Loop)
-- **Learning**: Whenever the user corrects you or establishes a preference, update `.agent/rules/memory.md` IMMEDIATELY.
-- **Consistency**: `CLAUDE.md` imports this file and `.agent/rules/*.md` so they load automatically; keep it a thin import shim and never duplicate their content into it. Keep this file short: it is loaded in every session.
+- **Corrections**: a correction from the user applies to the task at hand. Write a rule only when the same correction comes a second time or the user says it is permanent, and include the reason. It goes into the scoped `AGENTS.md` of its area, or into `.agent/rules/memory.md` if it has none.
+- **Consistency**: `CLAUDE.md` imports this file and `.agent/rules/memory.md` so they load automatically; keep it a thin import shim and never duplicate their content into it. Keep this file short: it is loaded in every session.
 - **Architectural corrections**: when a correction reveals a structural fact you had wrong (process boundaries, wire contracts, failure domains, lifecycle ordering), record it in the scoped `AGENTS.md` of that area (section 1 here only if it spans the system), not only in `memory.md`. A fact that misled you once will mislead the next agent.
 
 ## 6. Documentation & Releases
 - **Language**: All documentation and code comments must be in **English**.
-- **Doc Comments**: Every exported identifier gets a Go doc comment explaining *why* it exists.
+- **Comments**: Every exported identifier gets a Go doc comment explaining *why* it exists. Inside a function body, comment only what the code cannot say.
 - **Docs Index**: New documentation files must be registered in `docs/index.json`.
 - **Conventional Commits**: required. The release pipeline (semantic-release) derives versions from commit messages and bumps `sysinfo.Version` (`internal/sysinfo/sysinfo.go`), the single source of truth for the release version.
