@@ -355,7 +355,7 @@ func recoverFrom(f func()) {
 func TestRecoveredPanics(t *testing.T) {
 	base := newBase(t)
 	r := supervisor(t, base)
-	r.every = 200 * time.Millisecond
+	r.every = 3 * time.Second // longer than the panics take under the race detector
 	for range 1000 {
 		recoverFrom(func() { die("text", secretText) })
 	}
