@@ -259,8 +259,10 @@ type RestoredApp struct {
 // which an app named source here is the one the definition describes: only
 // then are its config files copied, and only then may a link outside the
 // group stay, since on another server's run it would name whatever app has
-// that name here and hand it its secrets.
-func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) (*RestoredApp, error) {
+// that name here and hand it its secrets. stored says whether the run
+// holds the file mounted at a container path (nil: none): a config file
+// with no local copy is then kept for the restore to fill.
+func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string, stored func(container string) bool) (*RestoredApp, error) {
 	if !validAppName(name) {
 		return nil, fmt.Errorf("invalid app name %q", name)
 	}
@@ -342,6 +344,11 @@ func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, loc
 				// Only the copied app's own file, never another app's,
 				// and never through a symlink.
 				src, ok := ownConfigFile(appsPath, old, host)
+				if (!local || !ok) && stored != nil && stored(container) {
+					vm["host"] = filepath.Join(appDir, relocate(host, old, container))
+					kept = append(kept, vm)
+					continue
+				}
 				if !local || !ok {
 					drop("the config file %s, which is not on this server", container)
 					continue

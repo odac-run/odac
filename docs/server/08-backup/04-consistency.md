@@ -70,3 +70,9 @@ A hook runs in the app's image, network namespace and environment, as an argumen
 
 ### Resource Limits
 Each helper has its own CPU quota, memory limit (no swap past it), low CPU and I/O weight and a process limit, derived from the host: by default a quarter of memory (512 MiB to 2 GiB) and half the cores for the backup helper, an eighth of memory (256 MiB to 1 GiB) and one core for a dump. Dumps are read at 64 MiB/s at most; a slow reader slows the database's sending and so its load. Pausing an app is never used.
+
+### Mounted Files
+
+A volume that is a single file, such as a configuration file mounted over the image's own, is stored as a source of its own (`file-...`) with its owner, mode and time. An in-place restore puts it back together with the data, and a restore as a new app gives the new app its own copy. Configuration files a recipe created are stored too, so an app that was deleted comes back with them.
+
+Not stored, with a warning in the run: a file larger than 64 MiB (mount its directory instead), a symlink, and, when ODAC runs in a container, a file outside ODAC's own data directory. A file inside another volume of the same app is part of that volume.

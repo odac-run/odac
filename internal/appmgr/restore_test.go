@@ -89,7 +89,7 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 		"template":     map[string]any{"group": "blog", "name": "blog", "role": "web"},
 		imageChangeKey: map[string]any{"image": "nginx:2", "previous": "nginx", "hold": "odac-previous:app-7"},
 	}
-	r, err := fx.m.CreateRestoredApp(def, "web", "web-restored", true, map[string]string{"web": "web-restored", "db": "db-restored"}, "blog-restored-x")
+	r, err := fx.m.CreateRestoredApp(def, "web", "web-restored", true, map[string]string{"web": "web-restored", "db": "db-restored"}, "blog-restored-x", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,11 +130,11 @@ func TestCreateRestoredAppKeepsNothingShared(t *testing.T) {
 	if app["template"].(map[string]any)["group"] != "blog-restored-x" {
 		t.Fatalf("template %v", app["template"])
 	}
-	if _, err := fx.m.CreateRestoredApp(def, "web", "web-restored", true, nil, ""); err == nil {
+	if _, err := fx.m.CreateRestoredApp(def, "web", "web-restored", true, nil, "", nil); err == nil {
 		t.Fatal("a name was taken twice")
 	}
 	def["type"] = "git"
-	if _, err := fx.m.CreateRestoredApp(def, "web", "web-2", true, nil, ""); err == nil {
+	if _, err := fx.m.CreateRestoredApp(def, "web", "web-2", true, nil, "", nil); err == nil {
 		t.Fatal("a git app was copied")
 	}
 	if d, ok := fx.m.AppDefinition("web-restored"); !ok || d["name"] != "web-restored" || d["status"] != nil {
@@ -166,7 +166,7 @@ func TestCreateRestoredAppFromAnotherServerTakesNothingLocal(t *testing.T) {
 		"volumes": []any{map[string]any{"host": conf, "container": "/etc/app.conf"}},
 		"env":     map[string]any{"manual": map[string]any{}, "linked": []any{"db", "live-db"}},
 	}
-	r, err := fx.m.CreateRestoredApp(def, "web", "web-restored", false, map[string]string{"web": "web-restored", "db": "db-restored"}, "")
+	r, err := fx.m.CreateRestoredApp(def, "web", "web-restored", false, map[string]string{"web": "web-restored", "db": "db-restored"}, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +187,34 @@ func TestCreateRestoredAppFromAnotherServerTakesNothingLocal(t *testing.T) {
 		"name": "web", "type": "container", "image": "nginx",
 		"volumes": []any{map[string]any{"host": conf, "container": "/etc/app.conf"}},
 	}
-	if _, err := fx.m.CreateRestoredApp(def, "api", "api-restored", true, nil, ""); err != nil {
+	if _, err := fx.m.CreateRestoredApp(def, "api", "api-restored", true, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	fx.cfg.View(func() { app = copyMap(fx.m.getLocked("api-restored")) })
 	if vols, _ := app["volumes"].([]any); len(vols) != 0 {
 		t.Fatalf("the definition's name reached another app's config file: %v", vols)
+	}
+}
+
+// The original is gone with its directory, but the run holds the file: the
+// copy keeps its mount, for the restore to fill.
+func TestCreateRestoredAppKeepsAConfigFileTheRunHolds(t *testing.T) {
+	fx := newFixture(t, nil)
+	apps := filepath.Join(fx.cfg.BaseDir(), "apps")
+	def := map[string]any{"name": "web", "type": "container", "image": "nginx", "volumes": []any{
+		map[string]any{"host": filepath.Join(apps, "web", "configs", "etc", "a.conf"), "container": "/etc/a.conf"},
+		map[string]any{"host": filepath.Join(apps, "web", "configs", "etc", "b.conf"), "container": "/etc/b.conf"},
+	}}
+	r, err := fx.m.CreateRestoredApp(def, "web", "web-restored", true, nil, "", func(c string) bool { return c == "/etc/a.conf" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := fx.m.BackupApp("web-restored")
+	if len(a.Volumes) != 1 || a.Volumes[0].Host != filepath.Join(apps, "web-restored", "configs", "etc", "a.conf") {
+		t.Fatalf("volumes %+v", a.Volumes)
+	}
+	if len(r.Dropped) != 1 || !strings.Contains(r.Dropped[0], "/etc/b.conf") {
+		t.Fatalf("dropped %v", r.Dropped)
 	}
 }
 

@@ -48,7 +48,7 @@ func TestBackupApp(t *testing.T) {
 		fx.m.apps = fx.m.loadAppsFromConfig()
 	})
 	a, ok := fx.m.BackupApp("db")
-	if !ok || a.Container != "db" || a.Image != "postgres:17" || a.Spec == nil || a.Spec.Engine != "postgres" || len(a.Volumes) != 1 || a.Volumes[0].Container != "/var/lib/postgresql" {
+	if !ok || a.Container != "db" || a.Image != "postgres:17" || a.Spec == nil || a.Spec.Engine != "postgres" || len(a.Volumes) != 2 || a.Volumes[0].Container != "/var/lib/postgresql" || a.Volumes[1].Container != "/etc/pg.conf" {
 		t.Fatalf("got %+v", a)
 	}
 	if _, ok := fx.m.BackupApp("nope"); ok {

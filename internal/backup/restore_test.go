@@ -107,7 +107,7 @@ func (c *fakeControl) AppsDir() string {
 	return filepath.Join(c.h.base, "apps")
 }
 
-func (c *fakeControl) CreateRestoredApp(def map[string]any, old, name string, local bool, renames map[string]string, group string) ([]string, error) {
+func (c *fakeControl) CreateRestoredApp(def map[string]any, old, name string, local bool, renames map[string]string, group string, stored func(string) bool) ([]string, error) {
 	src, ok := c.h.apps.BackupApp(old)
 	if !ok {
 		vols, _ := def["volumes"].([]any)

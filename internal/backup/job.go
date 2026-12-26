@@ -140,6 +140,7 @@ func (m *Manager) runJob(ctx context.Context, rs runSpec) {
 	}
 	rec := RunRecord{Kind: KindBackup, Run: rs.run, Job: job.ID, Target: job.Target, Trigger: rs.trigger, Start: ms(start)}
 
+	defer m.dropWork(rs.run)
 	apps := make([]*appRun, 0, len(names))
 	for _, name := range names {
 		a := &appRun{res: AppResult{App: name}}
@@ -171,14 +172,7 @@ func (m *Manager) runJob(ctx context.Context, rs runSpec) {
 	}
 
 	pieces := m.pieces(job.ID, apps, all, serverDirs)
-	cleanup := m.addDefinitions(rs.run, job.ID, pieces)
-	defer func() {
-		// A helper handed over still reads its definition directory; the
-		// server that follows it removes the directory after its result.
-		if !m.isReleased() {
-			cleanup()
-		}
-	}()
+	m.addDefinitions(rs.run, job.ID, pieces)
 	var snaps []proto.Snapshot
 	failed := false
 	for i, p := range pieces {
@@ -280,6 +274,7 @@ func (m *Manager) plan(ctx context.Context, name, run string) (*consistency.Plan
 	if !ok {
 		return nil, nil, fmt.Errorf("app %s no longer exists", name)
 	}
+	files := m.splitFiles(&app)
 	st, err := m.cfg.States.BackupAppState(ctx, app.Container)
 	if err != nil {
 		return nil, &deferral{reason: "Docker did not answer: " + err.Error()}, nil
@@ -299,9 +294,10 @@ func (m *Manager) plan(ctx context.Context, name, run string) (*consistency.Plan
 			dirs = append(dirs, d)
 			continue
 		}
-		plan.Warnings = append(plan.Warnings, consistency.Warning{Code: "missing_directory", Message: d.Container + " is not a directory this server can read"})
+		plan.Warnings = append(plan.Warnings, consistency.Warning{Code: "missing_directory", Message: d.Container + " is not a directory or file this server can read"})
 	}
 	plan.Dirs = dirs
+	m.planFiles(run, plan, files)
 	if plan.Dump == nil && len(plan.Dirs) == 0 {
 		// Nothing to read, but the declaration's state (ClickHouse) is
 		// undone all the same.
@@ -407,7 +403,11 @@ type pieceResult struct {
 func (m *Manager) runPiece(ctx context.Context, rs runSpec, p *piece, deadline time.Time, labels map[string]string) (out pieceResult) {
 	if p.plan != nil && !rs.exempt {
 		if idle, _ := m.groupIdle(p.group); !idle {
-			out.deferred = &deferral{reason: "a deploy is in progress", deploy: true}
+			reason := reasonDeploying
+			if !m.deployingAny(p.group) {
+				reason = reasonDeployed
+			}
+			out.deferred = &deferral{reason: reason, deploy: true}
 			return out
 		}
 	}
@@ -482,7 +482,7 @@ func (m *Manager) runPiece(ctx context.Context, rs runSpec, p *piece, deadline t
 	if !rs.exempt {
 		var ok bool
 		if end, ok = m.beginDump(app, p.group, cancel); !ok {
-			out.deferred = &deferral{reason: "a deploy is in progress", deploy: true}
+			out.deferred = &deferral{reason: reasonDeploying, deploy: true}
 			return out
 		}
 	}
@@ -491,7 +491,7 @@ func (m *Manager) runPiece(ctx context.Context, rs runSpec, p *piece, deadline t
 	run(runCtx, p.items, &spec, nil)
 	out.snaps = append(stored, out.snaps...)
 	if end() && out.err != nil && !out.handedOver {
-		out.err, out.deferred = nil, &deferral{reason: "a deploy cancelled the dump", deploy: true}
+		out.err, out.deferred = nil, &deferral{reason: reasonCancelled, deploy: true}
 		return out
 	}
 	if out.err == nil {

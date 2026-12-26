@@ -50,7 +50,7 @@ const (
 	volIn = "in"
 )
 
-// volumeJob is one directory a restore changes.
+// volumeJob is one directory, or one mounted file, a restore changes.
 type volumeJob struct {
 	App string `json:"app"`
 	// Path is the directory as this server sees it.
@@ -65,6 +65,8 @@ type volumeJob struct {
 	Staging string `json:"staging,omitempty"`
 	Keep    string `json:"keep,omitempty"`
 	Beside  bool   `json:"beside,omitempty"`
+	// File makes Path a single file, with Staging and Keep next to it.
+	File bool `json:"file,omitempty"`
 
 	// source is the snapshot that fills the volume.
 	source string
@@ -135,7 +137,12 @@ func ensureDir(root, p string, perm os.FileMode) error {
 	return checkPath(root, p)
 }
 
-func (v *volumeJob) staging() string { return filepath.Join(v.Path, v.Staging) }
+func (v *volumeJob) staging() string {
+	if v.File {
+		return filepath.Join(filepath.Dir(v.Path), v.Staging)
+	}
+	return filepath.Join(v.Path, v.Staging)
+}
 
 // trusted is where a walk to a path inside v may start: the restore's
 // trusted root, or the volume itself when it lies outside that root.
@@ -146,7 +153,7 @@ func (v *volumeJob) trusted() string {
 	return v.Path
 }
 func (v *volumeJob) keep() string {
-	if v.Beside {
+	if v.Beside || v.File {
 		return filepath.Join(filepath.Dir(v.Path), v.Keep)
 	}
 	return filepath.Join(v.Path, v.Keep)
@@ -196,6 +203,9 @@ func entries(dir string, except ...string) ([]string, error) {
 // prepare makes the directory the helper restores into: the staging
 // directory, or the new app's volume itself.
 func (v *volumeJob) prepare() error {
+	if v.File {
+		return v.prepareFile()
+	}
 	switch v.Mode {
 	case modeNew:
 		if err := ensureDir(v.Root, v.Path, 0o755); err != nil {
@@ -221,6 +231,9 @@ func (v *volumeJob) prepare() error {
 // moveOut moves every original entry of the volume into the keep
 // directory.
 func (v *volumeJob) moveOut() error {
+	if v.File {
+		return v.moveOutFile()
+	}
 	if err := checkPath(v.Root, v.Path); err != nil {
 		return err
 	}
@@ -245,6 +258,9 @@ func (v *volumeJob) moveOut() error {
 // moveIn moves the staged entries into the volume and drops the empty
 // staging directory.
 func (v *volumeJob) moveIn() error {
+	if v.File {
+		return v.moveInFile()
+	}
 	if v.Mode != modeReplace {
 		return nil
 	}
@@ -270,6 +286,9 @@ func (v *volumeJob) moveIn() error {
 func (v *volumeJob) rollback(save func() error) error {
 	if v.Mode == modeNew {
 		return nil
+	}
+	if v.File {
+		return v.rollbackFile(save)
 	}
 	if err := checkPath(v.Root, v.Path); err != nil {
 		return err
@@ -319,6 +338,9 @@ func (v *volumeJob) rollback(save func() error) error {
 func (v *volumeJob) commit() error {
 	if v.Mode == modeNew {
 		return nil
+	}
+	if v.File {
+		return v.commitFile()
 	}
 	if err := checkPath(v.Root, v.Path); err != nil {
 		return err

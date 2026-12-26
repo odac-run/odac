@@ -44,7 +44,7 @@ func (m *Manager) BackupApps() []settings.App {
 }
 
 // configFile reports a volume that is one of the files writeConfigFiles
-// puts under <apps>/<app>/configs, which the recipe recreates.
+// puts under <apps>/<app>/configs, which alone do not make an app stateful.
 func configFile(appsPath, host string) bool {
 	if appsPath == "" || host == "" {
 		return false
@@ -61,10 +61,9 @@ func configFile(appsPath, host string) bool {
 // its image, its data volumes and its recipe's backup declaration. The
 // container's own state (image id, environment) is the backup manager's to
 // read from the engine. ok is false for an app that does not exist. The
-// config files ODAC writes from the recipe are left out: the recipe makes
-// them again, and a file is not a directory a backup can read.
+// config files ODAC wrote from the recipe are volumes like any other: they
+// are written once, when the app is created, and edited since.
 func (m *Manager) BackupApp(name string) (consistency.App, bool) {
-	appsPath := m.appsPath()
 	var (
 		out consistency.App
 		ok  bool
@@ -79,7 +78,7 @@ func (m *Manager) BackupApp(name string) (consistency.App, bool) {
 			out.Image, _ = app["image"].(string)
 			out.Cmd = toCmd(app["cmd"])
 			for _, v := range toMounts(app["volumes"]) {
-				if v.Host != "" && v.Container != "" && !configFile(appsPath, v.Host) {
+				if v.Host != "" && v.Container != "" {
 					out.Volumes = append(out.Volumes, consistency.Volume{Host: v.Host, Container: v.Container})
 				}
 			}

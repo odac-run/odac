@@ -85,6 +85,65 @@ func (m *Manager) groupIdle(group map[string]bool) (bool, time.Time) {
 	return until.IsZero(), until
 }
 
+// Why a dump was held back by a deploy. The rest of the run is taken by a
+// follow-up of the same run, so each says that it is not lost.
+const (
+	reasonDeploying = "a deploy is in progress; this app is taken once it has settled"
+	reasonDeployed  = "a deploy ended moments ago; this app is taken once it has settled"
+	reasonCancelled = "a deploy cancelled the dump; it is taken again once the deploy has settled"
+)
+
+func (m *Manager) deployingAny(group map[string]bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for app := range group {
+		if m.deploying[app] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// settleWait is when a job's run may start: once the apps with data it
+// takes, and the apps linking them, have settled after their last deploy.
+// Started earlier, the run would leave those apps to a follow-up and be
+// recorded as partial for nothing but its timing. Zero starts it now, as
+// does a deploy still running, which can take long and must not hold back
+// the job's other apps, and a wait of more than two settle times, which
+// an app deployed over and over would otherwise extend forever.
+func (m *Manager) settleWait(job settings.JobView, now time.Time) time.Time {
+	all := m.cfg.Apps.BackupApps()
+	stateful := map[string]bool{}
+	for _, a := range all {
+		stateful[a.Name] = a.Stateful
+	}
+	group := map[string]bool{}
+	for _, name := range jobApps(job.Job, all) {
+		if stateful[name] {
+			for g := range dumpGroup(name, all) {
+				group[g] = true
+			}
+		}
+	}
+	if m.deployingAny(group) {
+		return time.Time{}
+	}
+	idle, until := m.groupIdle(group)
+	if idle {
+		return time.Time{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	since, waiting := m.settling[job.ID]
+	if !waiting {
+		m.settling[job.ID] = now
+		m.log.Log("Backup job %s starts at %s: an app it takes was deployed moments ago", job.Name, until.Format(time.TimeOnly))
+	} else if now.Sub(since) >= 2*m.t.deploySettle {
+		return time.Time{}
+	}
+	return until
+}
+
 // beginDump registers a dump in flight, unless an app of its group is being
 // deployed right now; checking and registering under one lock leaves no
 // moment in which a deploy could start unseen. The returned function ends

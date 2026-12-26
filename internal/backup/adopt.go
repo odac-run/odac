@@ -114,7 +114,7 @@ func (m *Manager) follow(ctx context.Context, o Orphan) {
 	switch kind {
 	case KindBackup, KindSnapshot:
 		if run := l[runner.LabelRun]; run != "" {
-			os.RemoveAll(filepath.Join(m.cfg.BaseDir, "backup", "definitions", filepath.Base(run)))
+			os.RemoveAll(m.runDir(filepath.Base(run)))
 		}
 		if kind == KindSnapshot {
 			m.adoptedSnapshot(ctx, l, got, err)
@@ -202,6 +202,7 @@ func (m *Manager) adoptedBackup(ctx context.Context, l map[string]string, snaps 
 
 func (m *Manager) finishAdopted(ctx context.Context, app, run string) {
 	plan, d, err := m.plan(ctx, app, run)
+	defer m.dropWork(run)
 	if err != nil || d != nil || plan == nil {
 		m.log.Warn("Could not clean up after the backup of %s the previous server started: its frozen copy for run %s stays on the database's disk", app, run)
 		return

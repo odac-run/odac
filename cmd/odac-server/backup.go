@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 
 	"odac/internal/api"
@@ -56,6 +57,7 @@ func newBackups(log *logx.Logger, cfg *config.Store, baseDir, serverID string, c
 			return backup.FromRunner(r), nil
 		},
 		Load:       sysinfo.HostLoad,
+		Sees:       seesHostPath(os.Getenv("ODAC_HOST_ROOT")),
 		BaseDir:    baseDir,
 		ServerID:   serverID,
 		Control:    appControl{apps},
@@ -261,8 +263,8 @@ func (a appControl) UniqueAppName(base string) string { return a.m.UniqueAppName
 
 func (a appControl) AppsDir() string { return a.m.AppsDir() }
 
-func (a appControl) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) ([]string, error) {
-	r, err := a.m.CreateRestoredApp(def, source, name, local, renames, group)
+func (a appControl) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string, stored func(string) bool) ([]string, error) {
+	r, err := a.m.CreateRestoredApp(def, source, name, local, renames, group, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -270,3 +272,12 @@ func (a appControl) CreateRestoredApp(def map[string]any, source, name string, l
 }
 
 func (a appControl) DeleteRestoredApp(name string) error { return a.m.DeleteRestoredApp(name) }
+
+// seesHostPath reports which volume paths are the same file to this server
+// as to the engine: in a container (hostRoot set) only ODAC's own mount at
+// /app is, see docker.Client.ResolveHostPath.
+func seesHostPath(hostRoot string) func(string) bool {
+	return func(p string) bool {
+		return hostRoot == "" || strings.HasPrefix(filepath.Clean(p), "/app/")
+	}
+}

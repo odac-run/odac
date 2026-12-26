@@ -518,6 +518,12 @@ func DataVolumes(app App, engine Engine) []Volume {
 // at container, so a restore finds which snapshot belongs to it.
 func DirName(container string) string { return dirName(container) }
 
+// FileName is DirName for a volume that is a single file. The other prefix
+// tells a restore, which may run where the file is missing, what it holds.
+func FileName(container string) string {
+	return "file-" + strings.TrimPrefix(dirName(strings.TrimSuffix(container, ":ro")), "files-")
+}
+
 // ClickHouseRoot is the container path of ClickHouse's default disk in
 // the image, where SQL users (access) live; "" for an unknown layout.
 func ClickHouseRoot(app App) string {
