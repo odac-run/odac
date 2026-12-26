@@ -25,6 +25,7 @@ import (
 	"odac/internal/proxy/api"
 	"odac/internal/proxy/config"
 	"odac/internal/proxy/proxy"
+	"odac/internal/report"
 
 	"github.com/quic-go/quic-go"
 )
@@ -43,6 +44,9 @@ func main() {
 		if w, e := netutil.NewRotateWriter(filepath.Join(home, ".odac", "logs", "proxy.log"), 50*1024*1024); e == nil {
 			log.SetOutput(w)
 		}
+	}
+	if err := report.Capture(report.Proxy); err != nil {
+		log.Printf("[WARN] Crash reports are unavailable: %v", err)
 	}
 	log.Println("Starting ODAC Proxy...")
 

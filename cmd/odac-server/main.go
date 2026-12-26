@@ -36,6 +36,7 @@ import (
 	"odac/internal/hub"
 	"odac/internal/logx"
 	"odac/internal/proxy/analytics/geoip"
+	"odac/internal/report"
 	"odac/internal/serverid"
 	"odac/internal/source"
 	"odac/internal/sysinfo"
@@ -46,6 +47,9 @@ import (
 
 func main() {
 	log := logx.New("Server")
+	if err := report.Capture(report.Server); err != nil {
+		log.Warn("Crash reports are unavailable:", err.Error())
+	}
 
 	baseDir := config.DefaultBaseDir()
 	// A restore of ODAC's own state staged on the last run is swapped in
@@ -74,6 +78,16 @@ func main() {
 	if err != nil {
 		log.Error("Server identity unavailable, backups are disabled:", err.Error())
 	}
+
+	// Started this early to clear what a crash before Init leaves behind. Nobody
+	// can agree to error reports yet, so it only deletes.
+	reports := report.NewCollector(report.Options{
+		BaseDir:   baseDir,
+		Enabled:   func() bool { return false },
+		OS:        sysinfo.HostPlatform(),
+		OSVersion: osVersion(sysinfo.LinuxDistro()),
+	})
+	reports.Start()
 
 	// Docker client (Container.js port). Availability is probed once here,
 	// exactly like Node's constructor-time ping; a docker-less host keeps a
@@ -274,7 +288,15 @@ func main() {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
-	os.Exit(awaitShutdown(log, sig, hubStopTimeout, hubSvc.Stop, analyticsSvc.Stop))
+	os.Exit(awaitShutdown(log, sig, hubStopTimeout, hubSvc.Stop, analyticsSvc.Stop, reports.Stop))
+}
+
+// osVersion is the host distribution as an error report names it, "ubuntu 24.04", or ""
+// where there is none.
+func osVersion(distro map[string]any) string {
+	id, _ := distro["id"].(string)
+	version, _ := distro["version"].(string)
+	return strings.ToLower(strings.TrimSpace(id + " " + version))
 }
 
 // sourceFetcher downloads uploads from the configured edge. A malformed

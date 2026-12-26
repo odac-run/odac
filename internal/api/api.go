@@ -45,6 +45,7 @@ import (
 
 	"odac/internal/config"
 	"odac/internal/logx"
+	"odac/internal/report"
 	"odac/internal/rundir"
 )
 
@@ -745,6 +746,7 @@ func (s *Server) handleRequest(c *apiConn, id string, raw json.RawMessage) bool 
 func runHandler(h Handler, args Args, progress Progress) (result *Result, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			err = fmt.Errorf("%v", r)
 		}
 	}()

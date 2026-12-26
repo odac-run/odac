@@ -19,6 +19,7 @@ import (
 
 	"odac/internal/mail/mimetree"
 	"odac/internal/mail/tnef"
+	"odac/internal/report"
 )
 
 // Header marks a message this package rewrote, so a reader of the stored copy
@@ -52,6 +53,7 @@ func EnabledFromEnv() bool {
 func Expand(raw []byte) (out []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			out, err = nil, fmt.Errorf("winmail: %v", r)
 		}
 	}()

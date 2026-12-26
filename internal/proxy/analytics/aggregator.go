@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"odac/internal/report"
 )
 
 // drainInterval is how often the aggregator empties the capture queue. With
@@ -260,6 +262,7 @@ func (a *Aggregator) drain(stop chan struct{}) {
 func (a *Aggregator) safeProcess(rec *Record) {
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			if a.panics.Add(1) == 1 {
 				a.deps.Logf("[Analytics] Record dropped after a panic: %v", r)
 			}

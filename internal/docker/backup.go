@@ -70,6 +70,10 @@ const tmpfsSize = "rw,noexec,nosuid,nodev,size=64m"
 // stderrTail is how much of a container's stderr is kept for its error.
 const stderrTail = 4 << 10
 
+// HelperStderrTail is how much of odac-backup's own stderr is kept. A Go trace says why it
+// died in its first lines, and 4 KiB can cut them off.
+const HelperStderrTail = 64 << 10
+
 // Limits are a backup container's resources. Memory and PidsLimit are
 // required: a helper or dump without them could take the host down with
 // it, which is the failure the separate container exists to contain.
@@ -461,7 +465,7 @@ func (c *Client) StartHelper(ctx context.Context, spec HelperSpec) (*Helper, err
 		LogConfig:      logCfg,
 		Resources:      spec.Limits.resources(),
 	}
-	h, err := c.startAttached(ctx, cfg, host, name, true, nil)
+	h, err := c.startAttached(ctx, cfg, host, name, true, NewStderrTail(HelperStderrTail))
 	if err != nil {
 		c.removeVolume(vol)
 		return nil, fmt.Errorf("backup helper: %w", err)

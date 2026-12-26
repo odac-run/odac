@@ -59,6 +59,9 @@ type Options struct {
 	Log          *logx.Logger
 	OnSync       func()   // config push, scheduled SyncDelay after spawn/adopt
 	Env          []string // extra KEY=VALUE pairs for the binary
+	// OnExit sees a spawned process end without Stop having asked for it. An adopted one
+	// is nobody's child, so how it ended is unknown and it never comes here.
+	OnExit func(pid int, state *os.ProcessState)
 }
 
 // Supervisor manages one detached data-plane process.
@@ -311,10 +314,14 @@ func (s *Supervisor) watchExit(p *proc) {
 		}
 		s.o.Log.Error(fmt.Sprintf("Go %s exited with code %d", s.o.Display, code))
 		s.mu.Lock()
-		if s.proc == p {
+		unasked := s.proc == p // Stop clears the slot before it signals
+		if unasked {
 			s.proc = nil
 		}
 		s.mu.Unlock()
+		if unasked && s.o.OnExit != nil {
+			s.o.OnExit(p.pid, p.cmd.ProcessState)
+		}
 		removePidFileIfOwn(p.pidFile, p.pid)
 	}()
 }

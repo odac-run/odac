@@ -11,6 +11,7 @@ import (
 	"odac/internal/config"
 	"odac/internal/dnsquery"
 	"odac/internal/logx"
+	"odac/internal/report"
 	"odac/internal/rundir"
 	"odac/internal/supervise"
 )
@@ -97,6 +98,7 @@ func NewDNS(cfg *config.Store, binDir string) *DNS {
 		LegacyRunDir: rundir.App(cfg.BaseDir()),
 		Log:          d.log,
 		OnSync:       d.SyncConfig,
+		OnExit:       func(pid int, st *os.ProcessState) { report.Exited(report.DNS, pid, st) },
 	})
 	return d
 }

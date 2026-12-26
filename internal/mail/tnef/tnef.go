@@ -18,6 +18,8 @@ import (
 	"mime"
 	"strings"
 	"unicode"
+
+	"odac/internal/report"
 )
 
 var (
@@ -152,6 +154,7 @@ type Attachment struct {
 func Decode(data []byte, lim Limits) (msg *Message, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			msg, err = nil, fmt.Errorf("%w: %v", ErrMalformed, r)
 		}
 	}()

@@ -112,3 +112,29 @@ func TestStoppingWatchdogStartsNoServer(t *testing.T) {
 		t.Fatal("a stopping watchdog started the server")
 	}
 }
+
+func TestOnExitSeesOnlyUnaskedDeaths(t *testing.T) {
+	w, dir := newHelperWatchdog(t, "trap")
+	exits := make(chan int, 2)
+	w.onExit = func(pid int, _ *os.ProcessState) { exits <- pid }
+
+	codes := runInBackground(w)
+	waitForFile(t, filepath.Join(dir, "ready"))
+	w.childMu.Lock()
+	child := w.child
+	w.childMu.Unlock()
+	child.Kill()
+	<-codes
+	if len(exits) != 1 || <-exits != child.Pid {
+		t.Fatal("a killed server was not reported")
+	}
+
+	os.Remove(filepath.Join(dir, "ready"))
+	codes = runInBackground(w)
+	waitForFile(t, filepath.Join(dir, "ready"))
+	w.stopChild()
+	<-codes
+	if len(exits) != 0 {
+		t.Error("a stop the watchdog asked for was reported")
+	}
+}

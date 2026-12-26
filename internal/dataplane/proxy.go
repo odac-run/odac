@@ -19,6 +19,7 @@ import (
 	"odac/internal/netmode"
 	"odac/internal/ports"
 	"odac/internal/proxy/errorpage"
+	"odac/internal/report"
 	"odac/internal/rundir"
 	"odac/internal/supervise"
 )
@@ -121,6 +122,7 @@ func NewProxy(cfg *config.Store, binDir string, containers ContainerIPs) *Proxy 
 		LegacyRunDir: rundir.App(cfg.BaseDir()),
 		Log:          p.log,
 		OnSync:       p.SyncConfig,
+		OnExit:       func(pid int, st *os.ProcessState) { report.Exited(report.Proxy, pid, st) },
 		Env:          proxyEnv(cfg.BaseDir()),
 	})
 	return p

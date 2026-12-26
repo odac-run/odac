@@ -25,6 +25,7 @@ import (
 
 	"odac/internal/backup/proto"
 	"odac/internal/docker"
+	"odac/internal/report"
 )
 
 // ErrReleased is a run handed over by Release: its helper keeps running
@@ -301,6 +302,9 @@ func (r *Runner) run(ctx context.Context, inv Invocation) (*proto.Result, error)
 	defer wcancel()
 	st, werr := p.Wait(wctx)
 	if callErr != nil {
+		if errors.Is(callErr, proto.ErrNoResult) && werr == nil {
+			report.ContainerExited(report.Backup, int(st.Code), st.OOMKilled, p.Stderr())
+		}
 		return nil, explain(callErr, st, werr, p.Stderr())
 	}
 	return res, nil

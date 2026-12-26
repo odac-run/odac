@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"odac/internal/config"
+	"odac/internal/report"
 )
 
 const (
@@ -108,8 +109,9 @@ type Watchdog struct {
 	stopping  bool
 	stopGrace time.Duration
 
-	// Test seam; production value is stopSupervised.
-	reap func(pid int)
+	// Test seams; production values are stopSupervised and report.Exited.
+	reap   func(pid int)
+	onExit func(pid int, state *os.ProcessState)
 }
 
 // New creates a watchdog that runs serverCmd (argv form) as its supervised
@@ -129,6 +131,7 @@ func New(cfg *config.Store, serverCmd []string) *Watchdog {
 		logName:   logName,
 		reap:      stopSupervised,
 		stopGrace: stopGrace,
+		onExit:    func(pid int, st *os.ProcessState) { report.Exited(report.Server, pid, st) },
 	}
 }
 
@@ -237,8 +240,12 @@ func (w *Watchdog) runServerOnce() (int, error) {
 	waitErr := cmd.Wait()
 	w.childMu.Lock()
 	w.child, w.childDone = nil, nil
+	unasked := !w.stopping
 	w.childMu.Unlock()
 	close(done)
+	if unasked {
+		w.onExit(cmd.Process.Pid, cmd.ProcessState)
+	}
 
 	if waitErr == nil {
 		return 0, nil

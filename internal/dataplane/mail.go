@@ -9,6 +9,7 @@ import (
 
 	"odac/internal/config"
 	"odac/internal/logx"
+	"odac/internal/report"
 	"odac/internal/rundir"
 	"odac/internal/supervise"
 )
@@ -68,6 +69,7 @@ func NewMail(cfg *config.Store, binDir string, dns DNSService) *Mail {
 		LegacyRunDir: rundir.App(cfg.BaseDir()),
 		Log:          m.log,
 		OnSync:       m.onProcessUp,
+		OnExit:       func(pid int, st *os.ProcessState) { report.Exited(report.Mail, pid, st) },
 	})
 	return m
 }

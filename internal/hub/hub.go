@@ -35,6 +35,7 @@ import (
 	"odac/internal/jscanon"
 	"odac/internal/lang"
 	"odac/internal/logx"
+	"odac/internal/report"
 )
 
 // DefaultURL is the production Hub endpoint; ODAC_HUB_URL overrides.
@@ -405,6 +406,7 @@ func (h *Hub) executeTask(name string) {
 func runFn(fn func(payload any) (any, error), payload any) (result any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			err = fmt.Errorf("%v", r)
 		}
 	}()

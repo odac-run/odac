@@ -45,6 +45,7 @@ import (
 	"odac/internal/mail/storage"
 	"odac/internal/mail/winmail"
 	"odac/internal/netutil"
+	"odac/internal/report"
 )
 
 // blobRoot resolves the directory holding verbatim messages, overridable with
@@ -66,6 +67,9 @@ func main() {
 		if w, e := netutil.NewRotateWriter(filepath.Join(home, ".odac", "logs", "mail.log"), 50*1024*1024); e == nil {
 			log.SetOutput(w)
 		}
+	}
+	if err := report.Capture(report.Mail); err != nil {
+		log.Printf("[Mail] Crash reports are unavailable: %v", err)
 	}
 	log.Println("[Mail] Starting ODAC Mail Server...")
 
