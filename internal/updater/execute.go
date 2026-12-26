@@ -11,6 +11,7 @@ import (
 	"github.com/docker/docker/pkg/stdcopy"
 
 	"odac/internal/logx"
+	"odac/internal/report"
 )
 
 // download ports Updater.download(): build mode builds from source; image
@@ -38,6 +39,7 @@ func (u *Updater) buildFromSource() error {
 		if _, err := os.Stat(downloadPath); err == nil {
 			u.log.Log("Removing previous download...")
 			if err := os.RemoveAll(downloadPath); err != nil {
+				report.UpdateFailed(report.UpdateDownload)
 				return err
 			}
 		}
@@ -47,16 +49,19 @@ func (u *Updater) buildFromSource() error {
 		// clones into /git_target/tmp/odac_source == downloadPath here.
 		hostBind, err := u.gitCloneWithDocker(repo, branch, downloadPath)
 		if err != nil {
+			report.UpdateFailed(report.UpdateDownload)
 			return err
 		}
 
 		// The clone is only usable if `docker build` has something to build.
 		if _, err := os.Stat(filepath.Join(downloadPath, "Dockerfile")); err != nil {
+			report.UpdateFailed(report.UpdateDownload)
 			return fmt.Errorf("Clone failed: Dockerfile not found")
 		}
 
 		u.log.Log("Building Docker Image...")
 		if err := u.buildImage(hostBind); err != nil {
+			report.UpdateFailed(report.UpdateBuild)
 			return err
 		}
 
@@ -243,6 +248,7 @@ func (u *Updater) executeInner() error {
 	}
 	info, err := u.deps.Docker.Inspect(containerID)
 	if err != nil {
+		report.UpdateFailed(report.UpdateCreate)
 		return err
 	}
 
@@ -304,16 +310,19 @@ func (u *Updater) executeInner() error {
 		// Initialize the listener FIRST to avoid a race with fast containers.
 		listener, err := u.createUpdateListener()
 		if err != nil {
+			report.UpdateFailed(report.UpdateHandover)
 			return err
 		}
 
 		u.log.Log("Creating new container: %s", newName)
 		if _, err := u.deps.Docker.Create(createOpts); err != nil {
+			report.UpdateFailed(report.UpdateCreate)
 			return err
 		}
 
 		u.log.Log("Starting new container...")
 		if err := u.deps.Docker.Start(newName); err != nil {
+			report.UpdateFailed(report.UpdateStart)
 			return err
 		}
 
@@ -327,6 +336,7 @@ func (u *Updater) executeInner() error {
 		u.log.Log("Update container started successfully. Waiting for handover...")
 		if err := <-listener.completion; err != nil {
 			u.log.Log("Handover failed: %s. Rolling back...", err.Error())
+			report.UpdateFailed(handoverFailure(err))
 			_ = u.deps.Docker.Stop(newName)
 			_ = u.deps.Docker.Remove(newName, false)
 			return err
@@ -343,6 +353,7 @@ func (u *Updater) executeInner() error {
 
 	u.log.Log("Creating new container (STOPPED): %s", newName)
 	if _, err := u.deps.Docker.Create(createOpts); err != nil {
+		report.UpdateFailed(report.UpdateCreate)
 		return err
 	}
 
@@ -355,6 +366,7 @@ func (u *Updater) executeInner() error {
 		containerID, containerID, updateContainerName, containerName, containerName)
 
 	if err := u.deps.Docker.Pull(runnerImage); err != nil {
+		report.UpdateFailed(report.UpdateDownload)
 		return err
 	}
 
@@ -365,9 +377,11 @@ func (u *Updater) executeInner() error {
 		AutoRemove: true, // remove the runner after execution
 	})
 	if err != nil {
+		report.UpdateFailed(report.UpdateHandover)
 		return err
 	}
 	if err := u.deps.Docker.Start(runnerID); err != nil {
+		report.UpdateFailed(report.UpdateHandover)
 		return err
 	}
 

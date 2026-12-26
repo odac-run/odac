@@ -466,12 +466,22 @@ func (c *Client) pull(ctx context.Context, imageName string, logw io.Writer) err
 	}
 }
 
+// PullError is a failed pull of an image ODAC or the catalog chose. Its text is the
+// engine's; Reason is one of the closed Image reasons.
+type PullError struct {
+	Reason string
+	Err    error
+}
+
+func (e *PullError) Error() string { return e.Err.Error() }
+func (e *PullError) Unwrap() error { return e.Err }
+
 func (c *Client) pullFailed(imageName string, logw io.Writer, err error) error {
 	c.log.Error("Failed to pull image %s: %s", imageName, err.Error())
 	if logw != nil {
 		fmt.Fprintf(logw, "Failed to pull image %s: %s\n", imageName, err.Error())
 	}
-	return err
+	return &PullError{Reason: pullReason(err), Err: err}
 }
 
 // ErrGPUUnavailable reports that the daemon refused a container's GPU

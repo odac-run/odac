@@ -37,6 +37,10 @@
         {
           "file": "05-hardware-health.md",
           "title": "Hardware Health"
+        },
+        {
+          "file": "06-error-reports.md",
+          "title": "Error Reports"
         }
       ]
     },

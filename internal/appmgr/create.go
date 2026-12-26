@@ -6,6 +6,7 @@ package appmgr
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"odac/internal/docker"
 	"odac/internal/gpu"
 	"odac/internal/kernel"
+	"odac/internal/report"
 	"odac/internal/resources"
 )
 
@@ -278,6 +280,10 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 	recipe, err := m.deps.Hub.GetApp(appType)
 	if err != nil {
 		m.clog.Error("createFromRecipe: Failed to fetch recipe: %s", err.Error())
+		// Any other failure is the catalog's answer, usually to a wrong name.
+		if transport := net.Error(nil); errors.As(err, &transport) {
+			report.InstallFailed(report.InstallRecipe)
+		}
 		return res(false, __("Could not find recipe for %s: %s", appType, err.Error()), map[string]any{"reason": "recipe_not_found"})
 	}
 
@@ -366,10 +372,12 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 
 	appDir := filepath.Join(m.appsPath(), name)
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 
 	if err := logger.Init(); err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 
@@ -379,6 +387,7 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 		"strategy": "recipe-app",
 	})
 	if err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 
@@ -388,6 +397,7 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 
 	configVolumes, err := m.writeConfigFiles(recipe["configs"], appDir)
 	if err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 
@@ -431,6 +441,9 @@ func (m *Manager) createFromRecipe(caller api.Caller, cfg map[string]any) *api.R
 		return res(true, __("App %s created successfully.", name))
 	}
 
+	if !m.appDeleted(appID) {
+		report.InstallFailed(m.startFailure(runErr))
+	}
 	failMsg := startFailureMessage(gpuSpec, runErr)
 	m.clog.Error("createFromRecipe: Failed to start app: %s", failMsg)
 	m.cfg.Mutate(func() {
@@ -622,6 +635,9 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 	ours := func(app map[string]any) bool {
 		return slices.Contains(created, [2]any{app["id"], app["name"]})
 	}
+	// Set when a member did not start: every other error is about its files.
+	var startErr error
+	var unstarted any
 	deploy := func() error {
 		// Phase 3: pre-generate all environment variables.
 		envMap := map[string]map[string]any{}
@@ -730,6 +746,7 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 
 			if runErr := m.run(appID, logCtrl); runErr != nil {
 				logCtrl.Finalize(false)
+				startErr, unstarted = runErr, appID
 				return errors.New(__("Failed to start %s (%s): %s", containerName, key,
 					startFailureMessage(gpuSpecs[key], runErr)))
 			}
@@ -744,6 +761,11 @@ func (m *Manager) createFromTemplate(caller api.Caller, baseName, recipeName str
 
 	if err := deploy(); err != nil {
 		m.clog.Error("createFromTemplate: Deployment failed, initiating rollback: %s", err.Error())
+		if startErr == nil {
+			report.InstallFailed(storageFailure(err))
+		} else if !m.appDeleted(unstarted) {
+			report.InstallFailed(m.startFailure(startErr))
+		}
 
 		// Rollback: stop and remove the members this call created.
 		var rollback []map[string]any

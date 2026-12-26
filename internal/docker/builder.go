@@ -170,6 +170,19 @@ var runtimeOverrideFormats = map[string]*regexp.Regexp{
 // contract, so it is neither translated nor wrapped.
 var ErrUnsupportedRuntimeVersion = errors.New("unsupported runtime version")
 
+// ErrUnknownProject reports code no build strategy recognizes.
+var ErrUnknownProject = errors.New("Could not detect project type (no package.json, requirements.txt, etc. found)")
+
+// BuildExitError is a build that ran and failed, as opposed to one the engine could not run.
+type BuildExitError struct {
+	Step string
+	Code int64
+}
+
+func (e *BuildExitError) Error() string {
+	return fmt.Sprintf("%s failed with exit code %d", e.Step, e.Code)
+}
+
 // ValidRuntimeOverride reports whether v has the shape some language's
 // override takes. It is the check an override passes before it is stored;
 // the builder still checks it against the detected language, because the
@@ -440,7 +453,7 @@ func (c *Client) builderRun(bctx BuildContext, imageName, runtimeVersion string,
 		return c.buildRuntime(strategy, bctx, imageName, false), verr
 	}
 	if strategy == nil {
-		err := fmt.Errorf("Could not detect project type (no package.json, requirements.txt, etc. found)")
+		err := ErrUnknownProject
 		if ownCtrl != nil {
 			ownCtrl.Finalize(false)
 		}
@@ -703,7 +716,7 @@ func (c *Client) compile(strategy *buildStrategy, bctx BuildContext, buildLog Bu
 		buildLog.EndPhase("run_compile", true)
 	}
 	if status != 0 {
-		return fmt.Errorf("Compilation failed with exit code %d", status)
+		return &BuildExitError{Step: "Compilation", Code: status}
 	}
 	c.log.Log("[Phase 1] Compilation successful.")
 	return nil
@@ -770,7 +783,7 @@ func (c *Client) packageImage(strategy *buildStrategy, bctx BuildContext, imageN
 		buildLog.EndPhase("run_package", true)
 	}
 	if status != 0 {
-		return fmt.Errorf("Packaging failed with exit code %d", status)
+		return &BuildExitError{Step: "Packaging", Code: status}
 	}
 	c.log.Log("[Phase 2] Packaging successful.")
 	return nil
@@ -813,7 +826,7 @@ func (c *Client) packageCustom(bctx BuildContext, imageName string, buildLog Bui
 		buildLog.EndPhase("run_custom_build", true)
 	}
 	if status != 0 {
-		return fmt.Errorf("Custom build failed with exit code %d", status)
+		return &BuildExitError{Step: "Custom build", Code: status}
 	}
 	c.log.Log("[Builder] Custom build successful.")
 	return nil

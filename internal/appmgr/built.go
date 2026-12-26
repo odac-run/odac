@@ -18,6 +18,7 @@ import (
 	"odac/internal/docker"
 	"odac/internal/kernel"
 	"odac/internal/ports"
+	"odac/internal/report"
 	"odac/internal/resources"
 )
 
@@ -163,6 +164,7 @@ func (m *Manager) createBuilt(caller api.Caller, spec builtApp, src *codeSource)
 	}
 
 	if err := logger.Init(); err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 
@@ -172,6 +174,7 @@ func (m *Manager) createBuilt(caller api.Caller, spec builtApp, src *codeSource)
 		"strategy": src.strategy,
 	})
 	if err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 
@@ -187,6 +190,7 @@ func (m *Manager) createBuilt(caller api.Caller, spec builtApp, src *codeSource)
 
 	sourceDir, err := src.prepare(logCtrl)
 	if err != nil {
+		report.InstallFailed(m.prepareFailure(src.typ, err))
 		return fail(err)
 	}
 
@@ -195,10 +199,14 @@ func (m *Manager) createBuilt(caller api.Caller, spec builtApp, src *codeSource)
 	m.trimBuildCache()
 	recordBuildRuntime(logCtrl, built)
 	if err != nil {
+		if reason := m.buildFailure(err); reason != "" {
+			report.InstallFailed(reason)
+		}
 		return fail(err)
 	}
 	if src.built != nil {
 		if err := src.built(); err != nil {
+			report.InstallFailed(storageFailure(err))
 			return fail(err)
 		}
 	}
@@ -265,6 +273,9 @@ func (m *Manager) createBuilt(caller api.Caller, spec builtApp, src *codeSource)
 	m.clog.Log("Create %s: Starting container...", name)
 	logCtrl.StartPhase("start_new_container")
 	if err := m.startCreatedBuiltApp(idNum); err != nil {
+		if !m.appDeleted(idNum) {
+			report.InstallFailed(m.startFailure(err))
+		}
 		return fail(err)
 	}
 	logCtrl.EndPhase("start_new_container", true)

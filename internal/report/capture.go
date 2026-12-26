@@ -126,6 +126,29 @@ func Recovered(v any) {
 	r.add(Report{Kind: KindCrash, Component: r.component, Type: typ, Stack: panicStack()})
 }
 
+// InstallFailed records that a new app could not be installed. typ is one of the Install
+// constants. It takes no error on purpose: an error's text can name the app, its image or
+// its repository.
+func InstallFailed(typ string) { failed(KindInstall, typ) }
+
+// UpdateFailed records that ODAC could not update itself. typ is one of the Update constants.
+func UpdateFailed(typ string) { failed(KindUpdate, typ) }
+
+// failed reports the place its caller was called from as the only frame.
+func failed(kind, typ string) {
+	r := active.Load()
+	if r == nil {
+		return
+	}
+	var pc [1]uintptr
+	runtime.Callers(3, pc[:])
+	f, _ := runtime.CallersFrames(pc[:]).Next()
+	r.add(Report{
+		Kind: kind, Component: r.component, Type: typ,
+		Stack: cleanStack([]Frame{{Func: f.Function, File: f.File, Line: f.Line}}),
+	})
+}
+
 // panicStack returns the frames below the panic being recovered.
 func panicStack() []Frame {
 	pcs := make([]uintptr, 128)

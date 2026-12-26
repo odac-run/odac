@@ -316,8 +316,16 @@ func example() []Report {
 	crash := valid()
 	crash.Count, crash.First, crash.Last = 3, 1772323200000, 1772326800000
 	crash.Stack = append(crash.Stack, Frame{Func: "net/http.(*conn).serve", File: "server.go", Line: 2095})
-	exit.First, exit.Last = crash.First, crash.First
-	return []Report{crash, exit}
+	install := valid()
+	install.Kind, install.Component, install.Type = KindInstall, Server, InstallBuildExit
+	install.Stack = []Frame{{Func: "odac/internal/appmgr.(*Manager).createBuilt", File: "built.go", Line: 214}}
+	update := valid()
+	update.Kind, update.Component, update.Type = KindUpdate, Server, UpdateRolledBack
+	update.Stack = []Frame{{Func: "odac/internal/updater.(*Updater).executeInner", File: "execute.go", Line: 346}}
+	for _, r := range []*Report{&exit, &install, &update} {
+		r.First, r.Last = crash.First, crash.First
+	}
+	return []Report{crash, exit, install, update}
 }
 
 type exampleFile struct {

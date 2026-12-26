@@ -17,6 +17,13 @@ odac auth [-k|--key] <key>
 ```
 
 
+### Error Reports
+```bash
+odac report             # Show whether error reports are sent
+odac report on|off      # Turn them on or off
+odac report show        # Print the waiting and the last sent reports
+```
+
 ### Applications
 ```bash
 odac app api [-i|--id] <app> [--allow <actions>|--all|--off] # Grant API access

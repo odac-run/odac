@@ -15,6 +15,7 @@ import (
 	"odac/internal/diskspace"
 	"odac/internal/docker"
 	"odac/internal/imageref"
+	"odac/internal/report"
 )
 
 // Installing an app from a public image nobody vetted for ODAC. Its record is
@@ -84,6 +85,7 @@ func (m *Manager) createFromImage(caller api.Caller, cfg map[string]any) *api.Re
 	}
 	image := ref.String()
 	if !m.deps.Docker.Available() {
+		report.InstallFailed(report.InstallEngine)
 		return refuseImage(reasonStart, __("Docker is not available."))
 	}
 
@@ -109,9 +111,11 @@ func (m *Manager) createFromImage(caller api.Caller, cfg map[string]any) *api.Re
 	m.deps.Docker.RegisterBuildLogger(name, logger)
 	defer m.deps.Docker.UnregisterBuildLogger(name)
 	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 	if err := logger.Init(); err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 	logCtrl, err := logger.NewBuildStream(generateRuntimeID("build"), map[string]any{
@@ -119,6 +123,7 @@ func (m *Manager) createFromImage(caller api.Caller, cfg map[string]any) *api.Re
 		"strategy": "image-app",
 	})
 	if err != nil {
+		report.InstallFailed(storageFailure(err))
 		return res(false, err.Error())
 	}
 
@@ -171,6 +176,9 @@ func (m *Manager) createFromImage(caller api.Caller, cfg map[string]any) *api.Re
 	}
 
 	m.clog.Error("createFromImage: Failed to install %s: %s", name, err.Error())
+	if reason := m.namedImageFailure(err); reason != "" {
+		report.InstallFailed(reason)
+	}
 	m.cfg.Mutate(func() {
 		kept := make([]map[string]any, 0, len(m.apps))
 		for _, app := range m.apps {

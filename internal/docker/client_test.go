@@ -588,7 +588,12 @@ func TestEnsureImagePullErrorEvent(t *testing.T) {
 	f := newFakeAPI()
 	f.pullBodies["bad:1"] = `{"error":"manifest unknown"}` + "\n"
 	c := newTestClient(t, f)
-	if err := c.EnsureImage("bad:1", nil); err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+	err := c.EnsureImage("bad:1", nil)
+	var pull *PullError
+	if !errors.As(err, &pull) || pull.Reason != ImageNotFound {
+		t.Errorf("err = %#v, want a PullError", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
 		t.Errorf("err = %v", err)
 	}
 }

@@ -29,6 +29,7 @@ import (
 	"odac/internal/applog"
 	"odac/internal/diskspace"
 	"odac/internal/docker"
+	"odac/internal/report"
 	"odac/internal/source"
 )
 
@@ -211,6 +212,9 @@ func (m *Manager) FetchSource(p SourceFetchPayload) *api.Result {
 	staged, err := m.stageSource(context.Background(), p)
 	if err != nil {
 		m.log.Error("Upload %s failed: %s", p.ID, err.Error())
+		if reason := uploadFailure(err); reason != "" {
+			report.InstallFailed(reason)
+		}
 		os.RemoveAll(filepath.Join(m.uploadsPath(), p.ID))
 		return fetchFailure(err)
 	}

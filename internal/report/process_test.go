@@ -389,6 +389,8 @@ func TestRecoveredWithoutCaptureWritesNothing(t *testing.T) {
 	recoverFrom(func() { die("text", "") })
 	Exited(Proxy, 1, nil)
 	ContainerExited(Backup, 1, false, "")
+	InstallFailed(InstallBuild)
+	UpdateFailed(UpdateBuild)
 }
 
 func TestContainerExits(t *testing.T) {

@@ -50,6 +50,16 @@ Monitor applications in real-time.
 #### `odac debug`
 View live server and application logs.
 
+#### `odac report`
+Show whether ODAC sends error reports, and change it. They are off until you turn them on. See [Error Reports](06-error-reports.md).
+
+```bash
+odac report         # Show the current choice
+odac report on      # Send error reports
+odac report off     # Stop, and delete the reports that wait
+odac report show    # Print the waiting reports and the last ones sent
+```
+
 #### `odac help`
 Display help information for all commands.
 ### Application Management

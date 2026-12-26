@@ -4,7 +4,8 @@
 //
 // Every process opens its own crash file at start (Capture), the ones that supervise a
 // process record a death that left no trace (Exited), and recovered panics are noted too
-// (Recovered). odac-server's Collector reads those files, keeps the allowed fields, counts
+// (Recovered). An app install or an ODAC update that fails names the step it failed at
+// (InstallFailed, UpdateFailed). odac-server's Collector reads those files, keeps the allowed fields, counts
 // repeats together and deletes the files.
 package report
 
@@ -19,8 +20,43 @@ import (
 
 // Kinds of report.
 const (
-	KindCrash = "crash" // a panic or fatal error, whether or not it ended the process
-	KindExit  = "exit"  // a process died without leaving a trace
+	KindCrash   = "crash"   // a panic or fatal error, whether or not it ended the process
+	KindExit    = "exit"    // a process died without leaving a trace
+	KindInstall = "install" // a new app could not be installed
+	KindUpdate  = "update"  // ODAC could not update itself
+)
+
+// What an install failed at. A mistake in the request (a taken name, an image that does not
+// exist) is an answer to the user and no error.
+const (
+	InstallRecipe      = "recipe"             // the app catalog could not be reached
+	InstallRegistry    = "image_registry"     // the registry failed or could not be reached
+	InstallNotFound    = "image_not_found"    // an image ODAC or the catalog chose is missing
+	InstallRateLimited = "image_rate_limited" // the registry's pull limit
+	InstallPlatform    = "image_platform"     // no version for this CPU
+	InstallTimeout     = "image_timeout"      // the pull took too long
+	InstallClone       = "git_clone"
+	InstallTransfer    = "upload_transfer" // the uploaded file did not arrive
+	InstallUnpack      = "upload_unpack"
+	InstallBuild       = "build"      // the build could not be run
+	InstallBuildExit   = "build_exit" // the build ran and failed
+	InstallStart       = "start"      // the container could not be created or started
+	InstallGPU         = "gpu"        // the engine refused the GPU
+	InstallEngine      = "engine"     // Docker is not available
+	InstallDiskSpace   = "disk_space"
+	InstallStorage     = "storage" // a file or directory could not be written
+)
+
+// What an update failed at.
+const (
+	UpdateDownload       = "download" // the new image, or the source of a build channel
+	UpdateBuild          = "build"
+	UpdateCreate         = "create" // the new container could not be created
+	UpdateStart          = "start"
+	UpdateHandover       = "handover"         // the two servers could not talk
+	UpdateTimeout        = "handover_timeout" // the new server did not finish taking over
+	UpdateRolledBack     = "rolled_back"      // the new server died, the old one carries on
+	UpdateRollbackFailed = "rollback_failed"  // it died and the old one could not recover fully
 )
 
 // Components a report can name.
@@ -53,6 +89,16 @@ var (
 			"stack_overflow", "thread_limit", "deadlock", "bad_memory_access", "panic", TypeOther,
 		},
 		KindExit: {"killed", "out_of_memory", "signal", "exit_code", TypeOther},
+		KindInstall: {
+			InstallRecipe, InstallRegistry, InstallNotFound, InstallRateLimited, InstallPlatform,
+			InstallTimeout, InstallClone, InstallTransfer, InstallUnpack, InstallBuild,
+			InstallBuildExit, InstallStart, InstallGPU, InstallEngine, InstallDiskSpace,
+			InstallStorage, TypeOther,
+		},
+		KindUpdate: {
+			UpdateDownload, UpdateBuild, UpdateCreate, UpdateStart, UpdateHandover, UpdateTimeout,
+			UpdateRolledBack, UpdateRollbackFailed, TypeOther,
+		},
 	}
 
 	platforms = []string{"linux", "darwin", "windows", "win32", "freebsd"}

@@ -1,6 +1,6 @@
 {
   "batch": {
-    "body": "H4sIAAAAAAAA/6yQz2oCMRjEX6XMSSVEN/5r8wKt1IOgtyKSZmMNxi9LkhVFfPeSrXVLTz10Dxu+LzMTfnPBEbJgCKbyIUXItwv2lkpI6KDiDgzaHypPhhIkquBPZzCkc2UgQdZtKm8pmQCGmJTeNwnbmjQkfKl0v7kl5fqN9+vPO71FPrt8acLRvKxWCzBsrTPfb/APDwZnyUAW4srumWRSf5dSxTs97Ym6POaE1t2M4addDJ7G13XmqDPDMEtDTJDFdCqGYigG+WNwql1OHm/LownReoKE4GMuwOAjZE6uT82waRX1e02pfhAjPhiBQQW9g4QKh8kImeDWqznZ9KvWkmJb6t46Z8pGUeZ5OXt+nc3nuBMUfyG4L/+NYH39DAAA//8Gu62tLQIAAA==",
+    "body": "H4sIAAAAAAAA/8SST2/aQBDFv0r1ToBWCxiHtHvspUVNpUhJT1WEFnsCK5ZZa/8goojvXq1xMc2FXqL4YHvGM896v7ev2ENNBTw1zscA9fsVW8M1FCqvwwYClds1jokjFBrvDi8QiC8NQYGNXTbOcCQPgRB1tW0VnhNXUHC1rsbtV9Z23O6e7nIwus/PoXwgv6fvj4/3EHg2lv7+Q64dBKxhgpoWR3HWZIrjTYyNHIwqxzyUISv0223pL9eLyZeb41P2kbKHWR71IUJNb2+LWTErJvkSsLpvzj93zT35YBxDoZA3soCAC1BZOR3aYtlPpFXimD4VpZyUENC+2kBB+928RHbQcaWDiW+w1hx6qFtjLdXtRJ3rh8W3H4u7O5wdTP/Hwbn5Dg4Mh6itfWPiRL73sUrG1svO7ZWzoZtmt/ZyMPqpWa/JD2XlSUf6moyNfbhZMv6T7bS8iPbDwaSm1pGucPEu57tcZSBXwZwUM5lfp7ehpANVKdKCuVXt0HTdSzizcv7xcJ6OfwIAAP//1nTRCWMEAAA=",
     "enc": "gzip",
     "id": "EXAMPLEBATCHID234567ABCDEF",
     "v": 1
@@ -37,6 +37,44 @@
         "component": "dns",
         "type": "killed",
         "code": "SIGKILL",
+        "count": 1,
+        "first": 1772323200000,
+        "last": 1772323200000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      },
+      {
+        "kind": "install",
+        "component": "server",
+        "type": "build_exit",
+        "stack": [
+          {
+            "func": "odac/internal/appmgr.(*Manager).createBuilt",
+            "file": "built.go",
+            "line": 214
+          }
+        ],
+        "count": 1,
+        "first": 1772323200000,
+        "last": 1772323200000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      },
+      {
+        "kind": "update",
+        "component": "server",
+        "type": "rolled_back",
+        "stack": [
+          {
+            "func": "odac/internal/updater.(*Updater).executeInner",
+            "file": "execute.go",
+            "line": 346
+          }
+        ],
         "count": 1,
         "first": 1772323200000,
         "last": 1772323200000,
