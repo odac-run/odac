@@ -105,5 +105,17 @@
   "Images can only be installed from %s.": "Les images ne peuvent être installées que depuis %s.",
   "Images pinned by digest are not supported yet. Use a tag.": "Les images épinglées par digest ne sont pas encore prises en charge. Utilisez un tag.",
   "This name is reserved for images built on this server.": "Ce nom est réservé aux images construites sur ce serveur.",
-  "This is not a valid image name.": "Ce n'est pas un nom d'image valide."
+  "This is not a valid image name.": "Ce n'est pas un nom d'image valide.",
+  "Show whether ODAC sends error reports": "Afficher si ODAC envoie des rapports d'erreur",
+  "Send error reports when something in ODAC fails": "Envoyer des rapports d'erreur quand quelque chose échoue dans ODAC",
+  "Stop sending error reports and delete the waiting ones": "Ne plus envoyer de rapports d'erreur et supprimer ceux en attente",
+  "Print the waiting reports and the last ones sent, exactly as they are sent": "Afficher les rapports en attente et les derniers envoyés, exactement tels qu'ils sont envoyés",
+  "Turn them off with: %s": "Pour les désactiver : %s",
+  "Turn them on with: %s": "Pour les activer : %s",
+  "See every report with: %s": "Pour voir tous les rapports : %s",
+  "When something in ODAC fails, a report tells its developers the kind of error, the place in ODAC's code, the ODAC version and the operating system. It holds no app names, domains, logs, files or passwords.": "Quand quelque chose échoue dans ODAC, un rapport indique à ses développeurs le type d'erreur, l'endroit dans le code d'ODAC, la version d'ODAC et le système d'exploitation. Il ne contient ni noms d'applications, ni domaines, ni journaux, ni fichiers, ni mots de passe.",
+  "Send error reports? You can change this at any time with odac report. [y/N]: ": "Envoyer des rapports d'erreur ? Vous pouvez changer ce choix à tout moment avec odac report. [y/N]: ",
+  "Error reports are on.": "Les rapports d'erreur sont activés.",
+  "Error reports are off.": "Les rapports d'erreur sont désactivés.",
+  "Error reports are turned off on this server with ODAC_REPORTS=off.": "Les rapports d'erreur sont désactivés sur ce serveur avec ODAC_REPORTS=off."
 }

@@ -60,5 +60,17 @@
     "%s uses the default error page.": "%s uses the default error page.",
     "%s uses its own error page.": "%s uses its own error page.",
     "The error page of %s cannot be read, so visitors get the default one: %s": "The error page of %s cannot be read, so visitors get the default one: %s",
-    "%s is a subdomain and uses the error page of %s.": "%s is a subdomain and uses the error page of %s."
+    "%s is a subdomain and uses the error page of %s.": "%s is a subdomain and uses the error page of %s.",
+    "Show whether ODAC sends error reports": "Show whether ODAC sends error reports",
+    "Send error reports when something in ODAC fails": "Send error reports when something in ODAC fails",
+    "Stop sending error reports and delete the waiting ones": "Stop sending error reports and delete the waiting ones",
+    "Print the waiting reports and the last ones sent, exactly as they are sent": "Print the waiting reports and the last ones sent, exactly as they are sent",
+    "Turn them off with: %s": "Turn them off with: %s",
+    "Turn them on with: %s": "Turn them on with: %s",
+    "See every report with: %s": "See every report with: %s",
+    "When something in ODAC fails, a report tells its developers the kind of error, the place in ODAC's code, the ODAC version and the operating system. It holds no app names, domains, logs, files or passwords.": "When something in ODAC fails, a report tells its developers the kind of error, the place in ODAC's code, the ODAC version and the operating system. It holds no app names, domains, logs, files or passwords.",
+    "Send error reports? You can change this at any time with odac report. [y/N]: ": "Send error reports? You can change this at any time with odac report. [y/N]: ",
+    "Error reports are on.": "Error reports are on.",
+    "Error reports are off.": "Error reports are off.",
+    "Error reports are turned off on this server with ODAC_REPORTS=off.": "Error reports are turned off on this server with ODAC_REPORTS=off."
 }

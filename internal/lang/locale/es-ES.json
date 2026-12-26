@@ -105,5 +105,17 @@
   "Images can only be installed from %s.": "Solo se pueden instalar imágenes de %s.",
   "Images pinned by digest are not supported yet. Use a tag.": "Aún no se admiten imágenes fijadas por digest. Use una etiqueta.",
   "This name is reserved for images built on this server.": "Este nombre está reservado para imágenes creadas en este servidor.",
-  "This is not a valid image name.": "Este no es un nombre de imagen válido."
+  "This is not a valid image name.": "Este no es un nombre de imagen válido.",
+  "Show whether ODAC sends error reports": "Mostrar si ODAC envía informes de errores",
+  "Send error reports when something in ODAC fails": "Enviar informes de errores cuando algo falle en ODAC",
+  "Stop sending error reports and delete the waiting ones": "Dejar de enviar informes de errores y borrar los pendientes",
+  "Print the waiting reports and the last ones sent, exactly as they are sent": "Mostrar los informes pendientes y los últimos enviados, exactamente como se envían",
+  "Turn them off with: %s": "Desactívelos con: %s",
+  "Turn them on with: %s": "Actívelos con: %s",
+  "See every report with: %s": "Vea todos los informes con: %s",
+  "When something in ODAC fails, a report tells its developers the kind of error, the place in ODAC's code, the ODAC version and the operating system. It holds no app names, domains, logs, files or passwords.": "Cuando algo falla en ODAC, un informe indica a sus desarrolladores el tipo de error, el lugar en el código de ODAC, la versión de ODAC y el sistema operativo. No contiene nombres de aplicaciones, dominios, registros, archivos ni contraseñas.",
+  "Send error reports? You can change this at any time with odac report. [y/N]: ": "¿Enviar informes de errores? Puede cambiarlo en cualquier momento con odac report. [y/N]: ",
+  "Error reports are on.": "Los informes de errores están activados.",
+  "Error reports are off.": "Los informes de errores están desactivados.",
+  "Error reports are turned off on this server with ODAC_REPORTS=off.": "Los informes de errores están desactivados en este servidor con ODAC_REPORTS=off."
 }

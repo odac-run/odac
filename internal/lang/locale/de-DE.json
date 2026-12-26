@@ -105,5 +105,17 @@
   "Images can only be installed from %s.": "Images können nur von %s installiert werden.",
   "Images pinned by digest are not supported yet. Use a tag.": "Per Digest fixierte Images werden noch nicht unterstützt. Verwenden Sie einen Tag.",
   "This name is reserved for images built on this server.": "Dieser Name ist für auf diesem Server gebaute Images reserviert.",
-  "This is not a valid image name.": "Dies ist kein gültiger Image-Name."
+  "This is not a valid image name.": "Dies ist kein gültiger Image-Name.",
+  "Show whether ODAC sends error reports": "Anzeigen, ob ODAC Fehlerberichte sendet",
+  "Send error reports when something in ODAC fails": "Fehlerberichte senden, wenn in ODAC etwas fehlschlägt",
+  "Stop sending error reports and delete the waiting ones": "Keine Fehlerberichte mehr senden und die wartenden löschen",
+  "Print the waiting reports and the last ones sent, exactly as they are sent": "Die wartenden und die zuletzt gesendeten Berichte genau so ausgeben, wie sie gesendet werden",
+  "Turn them off with: %s": "Ausschalten mit: %s",
+  "Turn them on with: %s": "Einschalten mit: %s",
+  "See every report with: %s": "Alle Berichte ansehen mit: %s",
+  "When something in ODAC fails, a report tells its developers the kind of error, the place in ODAC's code, the ODAC version and the operating system. It holds no app names, domains, logs, files or passwords.": "Wenn in ODAC etwas fehlschlägt, teilt ein Bericht den Entwicklern die Art des Fehlers, die Stelle im ODAC-Code, die ODAC-Version und das Betriebssystem mit. Er enthält keine App-Namen, Domains, Logs, Dateien oder Passwörter.",
+  "Send error reports? You can change this at any time with odac report. [y/N]: ": "Fehlerberichte senden? Sie können dies jederzeit mit odac report ändern. [y/N]: ",
+  "Error reports are on.": "Fehlerberichte sind eingeschaltet.",
+  "Error reports are off.": "Fehlerberichte sind ausgeschaltet.",
+  "Error reports are turned off on this server with ODAC_REPORTS=off.": "Fehlerberichte sind auf diesem Server mit ODAC_REPORTS=off ausgeschaltet."
 }

@@ -110,5 +110,17 @@
     "Images can only be installed from %s.": "İmajlar yalnızca şuralardan kurulabilir: %s.",
     "Images pinned by digest are not supported yet. Use a tag.": "Digest ile sabitlenmiş imajlar henüz desteklenmiyor. Etiket kullanın.",
     "This name is reserved for images built on this server.": "Bu ad, bu sunucuda derlenen imajlara ayrılmış.",
-    "This is not a valid image name.": "Bu geçerli bir imaj adı değil."
+    "This is not a valid image name.": "Bu geçerli bir imaj adı değil.",
+    "Show whether ODAC sends error reports": "ODAC'ın hata raporu gönderip göndermediğini göster",
+    "Send error reports when something in ODAC fails": "ODAC'ta bir şey hata verdiğinde hata raporu gönder",
+    "Stop sending error reports and delete the waiting ones": "Hata raporu göndermeyi durdur ve bekleyenleri sil",
+    "Print the waiting reports and the last ones sent, exactly as they are sent": "Bekleyen ve son gönderilen raporları, gönderildikleri haliyle yazdır",
+    "Turn them off with: %s": "Kapatmak için: %s",
+    "Turn them on with: %s": "Açmak için: %s",
+    "See every report with: %s": "Tüm raporları görmek için: %s",
+    "When something in ODAC fails, a report tells its developers the kind of error, the place in ODAC's code, the ODAC version and the operating system. It holds no app names, domains, logs, files or passwords.": "ODAC'ta bir şey hata verdiğinde rapor, geliştiricilerine hatanın türünü, ODAC kodundaki yerini, ODAC sürümünü ve işletim sistemini bildirir. Uygulama adı, alan adı, günlük, dosya veya parola içermez.",
+    "Send error reports? You can change this at any time with odac report. [y/N]: ": "Hata raporları gönderilsin mi? Bunu istediğiniz zaman odac report ile değiştirebilirsiniz. [y/N]: ",
+    "Error reports are on.": "Hata raporları açık.",
+    "Error reports are off.": "Hata raporları kapalı.",
+    "Error reports are turned off on this server with ODAC_REPORTS=off.": "Hata raporları bu sunucuda ODAC_REPORTS=off ile kapatılmış."
 }

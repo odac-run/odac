@@ -497,6 +497,7 @@ type hubFixture struct {
 	mtls   *fakeMTLS
 	backup *fakeBackup
 	stats  AnalyticsService
+	report ReportService
 	dials  chan string
 	noApp  bool
 	noMail bool
@@ -558,6 +559,9 @@ func newHubFixture(t *testing.T, opts ...func(*hubFixture)) *hubFixture {
 	}
 	if fx.stats != nil {
 		deps.Analytics = fx.stats
+	}
+	if fx.report != nil {
+		deps.Report = fx.report
 	}
 
 	fx.h = New(cfg, fx.cloud.srv.URL, deps)
@@ -1742,6 +1746,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"app.image.set", "app.rollback",
 		"analytics.config", "analytics.batch", "analytics.ack",
 		"app.source.fetch", "dns.ns.set", "dns.ns.check",
+		"report.batch", "report.ack", "report.config", "report.list",
 	}
 	if len(fx.h.order) != len(want) {
 		t.Fatalf("command table has %d entries, want %d\n%v", len(fx.h.order), len(want), fx.h.order)

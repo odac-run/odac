@@ -32,6 +32,7 @@ var moduleKeys = map[string][]string{
 	"mail":      {"mail"},
 	"mtls":      {"mtls"},
 	"proxy":     {"tunnels"},
+	"report":    {"reports"},
 	"server":    {"server"},
 	"service":   {"services"},
 	"ssl":       {"ssl"},

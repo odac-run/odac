@@ -37,6 +37,7 @@ import (
 	"odac/internal/logx"
 	"odac/internal/proxy/analytics/geoip"
 	"odac/internal/report"
+	reportservice "odac/internal/report/service"
 	"odac/internal/serverid"
 	"odac/internal/source"
 	"odac/internal/sysinfo"
@@ -79,11 +80,9 @@ func main() {
 		log.Error("Server identity unavailable, backups are disabled:", err.Error())
 	}
 
-	// Started this early to clear what a crash before Init leaves behind. Nobody
-	// can agree to error reports yet, so it only deletes.
-	reports := report.NewCollector(report.Options{
+	// Started this early to read what a crash before Init leaves behind.
+	reports := reportservice.New(cfg, config.EnvOff(os.Getenv("ODAC_REPORTS")), report.Options{
 		BaseDir:   baseDir,
-		Enabled:   func() bool { return false },
 		OS:        sysinfo.HostPlatform(),
 		OSVersion: osVersion(sysinfo.LinuxDistro()),
 	})
@@ -118,7 +117,7 @@ func main() {
 	// until the Hub sends analytics.config.
 	analyticsSvc := analytics.New(cfg, proxySvc, analytics.Options{
 		BaseDir:  baseDir,
-		Disabled: analytics.DisabledByEnv(os.Getenv("ODAC_ANALYTICS")),
+		Disabled: config.EnvOff(os.Getenv("ODAC_ANALYTICS")),
 		Linked:   func() bool { return hubLinked(cfg) },
 		Verify:   geoip.Verify,
 	})
@@ -202,6 +201,7 @@ func main() {
 		Proxy:      proxySvc,
 		Mail:       mailSvc,
 		Analytics:  analyticsSvc,
+		Report:     reports,
 		SysInfo:    sysInfo.Get,
 		SysStats:   sysInfo.Stats,
 		DiskHealth: sysInfo.DiskHealth,
@@ -269,7 +269,7 @@ func main() {
 	sys := system.New(cfg, svc, upd)
 	upd.SetSystem(sys) // closes the System↔Updater cycle (rollback re-Init)
 
-	registerActions(apiSrv, sys, upd, dnsSvc, mailSvc, appMgr, domainSvc, mtlsSvc, sslSvc, hubSvc)
+	registerActions(apiSrv, sys, upd, dnsSvc, mailSvc, appMgr, domainSvc, mtlsSvc, sslSvc, hubSvc, reports)
 	if backupSvc != nil {
 		registerBackupActions(apiSrv, backupSvc, hubSvc)
 	}
@@ -374,7 +374,7 @@ func (h hubContainers) CreateTerminalSession(appName string, opts docker.Termina
 
 // registerActions wires the full contract-0.1 action table (complete as of
 // task 3.7 — every action in Node's Api.js #commands is registered).
-func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Updater, dnsSvc *dataplane.DNS, mailSvc *dataplane.Mail, appMgr *appmgr.Manager, domainSvc *domains.Domain, mtlsSvc *domains.MTLS, sslSvc *domains.SSL, hubSvc *hub.Hub) {
+func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Updater, dnsSvc *dataplane.DNS, mailSvc *dataplane.Mail, appMgr *appmgr.Manager, domainSvc *domains.Domain, mtlsSvc *domains.MTLS, sslSvc *domains.SSL, hubSvc *hub.Hub, reports *reportservice.Service) {
 	res := func(r api.Result) (*api.Result, error) { return &r, nil }
 
 	apiSrv.Register("auth", func(a api.Args, _ api.Progress) (*api.Result, error) {
@@ -496,6 +496,12 @@ func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Update
 	// Local API only too: removing a CA destroys a key, the operator's decision.
 	apiSrv.Register("domain.mtls.ca.remove", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(mtlsSvc.RemoveCA(a.Caller(), a.At(0), a.At(1)))
+	})
+	apiSrv.Register("report.config", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(reports.Configure(a.At(0)))
+	})
+	apiSrv.Register("report.list", func(api.Args, api.Progress) (*api.Result, error) {
+		return res(reports.List())
 	})
 	apiSrv.Register("ssl.renew", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(sslSvc.Renew(a.At(0)))

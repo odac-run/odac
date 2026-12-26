@@ -105,5 +105,17 @@
   "Images can only be installed from %s.": "Образы можно устанавливать только из %s.",
   "Images pinned by digest are not supported yet. Use a tag.": "Образы с привязкой по digest пока не поддерживаются. Используйте тег.",
   "This name is reserved for images built on this server.": "Это имя зарезервировано для образов, собранных на этом сервере.",
-  "This is not a valid image name.": "Недопустимое имя образа."
+  "This is not a valid image name.": "Недопустимое имя образа.",
+  "Show whether ODAC sends error reports": "Показать, отправляет ли ODAC отчёты об ошибках",
+  "Send error reports when something in ODAC fails": "Отправлять отчёты об ошибках при сбоях в ODAC",
+  "Stop sending error reports and delete the waiting ones": "Прекратить отправку отчётов об ошибках и удалить ожидающие",
+  "Print the waiting reports and the last ones sent, exactly as they are sent": "Вывести ожидающие и последние отправленные отчёты в том виде, в каком они отправляются",
+  "Turn them off with: %s": "Выключить: %s",
+  "Turn them on with: %s": "Включить: %s",
+  "See every report with: %s": "Посмотреть все отчёты: %s",
+  "When something in ODAC fails, a report tells its developers the kind of error, the place in ODAC's code, the ODAC version and the operating system. It holds no app names, domains, logs, files or passwords.": "При сбое в ODAC отчёт сообщает разработчикам тип ошибки, место в коде ODAC, версию ODAC и операционную систему. В нём нет имён приложений, доменов, журналов, файлов и паролей.",
+  "Send error reports? You can change this at any time with odac report. [y/N]: ": "Отправлять отчёты об ошибках? Это можно изменить в любой момент командой odac report. [y/N]: ",
+  "Error reports are on.": "Отчёты об ошибках включены.",
+  "Error reports are off.": "Отчёты об ошибках выключены.",
+  "Error reports are turned off on this server with ODAC_REPORTS=off.": "Отчёты об ошибках выключены на этом сервере через ODAC_REPORTS=off."
 }

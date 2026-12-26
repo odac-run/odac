@@ -152,6 +152,19 @@ type AnalyticsService interface {
 	Ack(payload any) api.Result
 }
 
+// ReportService is the slice of internal/report/service the command table calls.
+type ReportService interface {
+	// Configure applies report.config and returns the owner's consent.
+	Configure(payload any) api.Result
+	// List returns the reports the server holds and the last ones it sent.
+	List() api.Result
+	// SendBatch hands the batch that is due to send, which reports whether the
+	// link took it.
+	SendBatch(send func(id, body string) bool)
+	// Ack takes report.ack for a batch that arrived.
+	Ack(payload any) api.Result
+}
+
 // MailService is the slice of dataplane.Mail the command table calls.
 // Send is left out: mail sending stays on the local API.
 type MailService interface {
@@ -191,6 +204,7 @@ type Deps struct {
 	Mail      MailService
 	Container ContainerService
 	Analytics AnalyticsService
+	Report    ReportService
 	SysInfo   func() jscanon.Obj
 	SysStats  func() jscanon.Obj
 	// DiskHealth reads the physical disks' SMART data, one entry per disk. It
@@ -1195,6 +1209,54 @@ func (h *Hub) buildCommands() {
 			return h.deps.DNS.CheckNameservers(pmap(p)["domain"]), nil
 		},
 	})
+	h.registerReport()
+}
+
+// registerReport appends the error report commands at the end of the pinned
+// table. report.batch is a task that sends its one batch itself, like
+// analytics.batch.
+func (h *Hub) registerReport() {
+	with := func(fn func(r ReportService, payload any) (any, error)) func(payload any) (any, error) {
+		if h.deps.Report == nil {
+			return func(any) (any, error) { return nil, errors.New("Error reports are not available") }
+		}
+		return func(p any) (any, error) { return fn(h.deps.Report, p) }
+	}
+	every := time.Duration(0)
+	if h.deps.Report != nil {
+		every = 60 * time.Second
+	}
+	h.register("report.batch", &command{
+		fn: with(func(r ReportService, _ any) (any, error) {
+			r.SendBatch(func(id, body string) bool {
+				return h.sendSigned("report.batch", batchEnvelope(report.BatchVersion, id, body))
+			})
+			return nil, nil
+		}),
+		interval: every,
+	})
+	h.register("report.ack", &command{
+		fn: with(func(r ReportService, p any) (any, error) { return r.Ack(p), nil }),
+	})
+	h.register("report.config", &command{
+		fn: with(func(r ReportService, p any) (any, error) { return r.Configure(p), nil }),
+	})
+	h.register("report.list", &command{
+		fn: with(func(r ReportService, _ any) (any, error) { return r.List(), nil }),
+	})
+}
+
+// batchEnvelope is the message data of a gzipped batch.
+func batchEnvelope(version int, id, body string) jscanon.Obj {
+	return jscanon.Obj{
+		{K: "result", V: true},
+		{K: "data", V: jscanon.Obj{
+			{K: "v", V: version},
+			{K: "id", V: id},
+			{K: "enc", V: "gzip"},
+			{K: "body", V: body},
+		}},
+	}
 }
 
 // registerAnalytics appends the analytics commands (ANALYTICS_PLAN.md §9.5 to
@@ -1219,15 +1281,7 @@ func (h *Hub) registerAnalytics() {
 	h.register("analytics.batch", &command{
 		fn: with(func(a AnalyticsService, _ any) (any, error) {
 			a.SendBatches(func(id, body string) bool {
-				return h.sendSigned("analytics.batch", jscanon.Obj{
-					{K: "result", V: true},
-					{K: "data", V: jscanon.Obj{
-						{K: "v", V: 1},
-						{K: "id", V: id},
-						{K: "enc", V: "gzip"},
-						{K: "body", V: body},
-					}},
-				})
+				return h.sendSigned("analytics.batch", batchEnvelope(1, id, body))
 			})
 			return nil, nil
 		}),

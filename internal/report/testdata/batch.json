@@ -1,0 +1,50 @@
+{
+  "batch": {
+    "body": "H4sIAAAAAAAA/6yQz2oCMRjEX6XMSSVEN/5r8wKt1IOgtyKSZmMNxi9LkhVFfPeSrXVLTz10Dxu+LzMTfnPBEbJgCKbyIUXItwv2lkpI6KDiDgzaHypPhhIkquBPZzCkc2UgQdZtKm8pmQCGmJTeNwnbmjQkfKl0v7kl5fqN9+vPO71FPrt8acLRvKxWCzBsrTPfb/APDwZnyUAW4srumWRSf5dSxTs97Ym6POaE1t2M4addDJ7G13XmqDPDMEtDTJDFdCqGYigG+WNwql1OHm/LownReoKE4GMuwOAjZE6uT82waRX1e02pfhAjPhiBQQW9g4QKh8kImeDWqznZ9KvWkmJb6t46Z8pGUeZ5OXt+nc3nuBMUfyG4L/+NYH39DAAA//8Gu62tLQIAAA==",
+    "enc": "gzip",
+    "id": "EXAMPLEBATCHID234567ABCDEF",
+    "v": 1
+  },
+  "decoded": {
+    "v": 1,
+    "reports": [
+      {
+        "kind": "crash",
+        "component": "proxy",
+        "type": "nil_pointer",
+        "stack": [
+          {
+            "func": "odac/internal/proxy/proxy.(*Proxy).ServeHTTP",
+            "file": "proxy.go",
+            "line": 12
+          },
+          {
+            "func": "net/http.(*conn).serve",
+            "file": "server.go",
+            "line": 2095
+          }
+        ],
+        "count": 3,
+        "first": 1772323200000,
+        "last": 1772326800000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      },
+      {
+        "kind": "exit",
+        "component": "dns",
+        "type": "killed",
+        "code": "SIGKILL",
+        "count": 1,
+        "first": 1772323200000,
+        "last": 1772323200000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      }
+    ]
+  }
+}

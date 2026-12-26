@@ -66,7 +66,7 @@ func newMTLSServer(t *testing.T, grant any) *mtlsServer {
 	srv.Init()
 	mtlsSvc := domains.NewMTLS(cfg, nil)
 	t.Cleanup(mtlsSvc.Stop)
-	registerActions(srv, nil, nil, nil, nil, nil, domains.NewDomain(cfg, nil, nil, nil, nil), mtlsSvc, nil, nil)
+	registerActions(srv, nil, nil, nil, nil, nil, domains.NewDomain(cfg, nil, nil, nil, nil), mtlsSvc, nil, nil, nil)
 	srv.Start()
 	t.Cleanup(srv.Stop)
 	deadline := time.Now().Add(5 * time.Second)

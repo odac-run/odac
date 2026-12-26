@@ -58,7 +58,11 @@ func init() {
 				if key == "" {
 					key = a.question(__("Enter your authentication key: "))
 				}
-				return a.call("auth", []any{key}, false)
+				code := a.call("auth", []any{key}, false)
+				if code == 0 {
+					a.askReports()
+				}
+				return code
 			},
 		}},
 		{"debug", &command{
@@ -79,6 +83,7 @@ func init() {
 				return a.monitor("monit")
 			},
 		}},
+		{"report", reportCommand()},
 		{"restart", &command{
 			description: "Restart ODAC Server",
 			action: func(a *app, args []string) int {

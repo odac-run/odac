@@ -1,9 +1,9 @@
 package report
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,8 +26,6 @@ const (
 
 	// maxPending bounds the different errors waiting; the one seen longest ago goes first.
 	maxPending = 100
-
-	maxPendingBytes = 4 << 20
 )
 
 // Options configures a Collector.
@@ -41,7 +39,8 @@ type Options struct {
 	OSVersion string
 }
 
-// Collector turns crash files into pending reports. It runs in odac-server; two servers
+// Collector turns crash files into pending reports and hands them out in batches (queue.go).
+// It runs in odac-server; two servers
 // share the directory during an update, so every pass holds a file lock.
 type Collector struct {
 	opts Options
@@ -103,14 +102,6 @@ func (c *Collector) loop(ctx context.Context) {
 	}
 }
 
-type pendingFile struct {
-	Reports []Report `json:"reports"`
-}
-
-func (c *Collector) pendingPath() string {
-	return filepath.Join(reportsDir(c.opts.BaseDir), "pending.json")
-}
-
 func (c *Collector) lock() (func(), error) {
 	if err := os.MkdirAll(crashDir(c.opts.BaseDir), dirMode); err != nil {
 		return nil, err
@@ -163,7 +154,7 @@ func (c *Collector) Collect() error {
 	}
 
 	if !enabled {
-		if err := os.Remove(c.pendingPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := c.forget(); err != nil {
 			return err
 		}
 	} else if len(found) > 0 {
@@ -214,24 +205,20 @@ func readMax(path string, max int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, max))
 }
 
-// addPending merges reports into the pending file. Caller holds the lock.
+// addPending merges reports into the queue. Caller holds the lock.
 func (c *Collector) addPending(found []Report) error {
-	pending := c.readPending()
+	q := c.readQueue()
 	for _, r := range found {
 		r.OS, r.OSVersion, r.Arch = c.opts.OS, c.opts.OSVersion, runtime.GOARCH
 		if r, ok := r.Clean(); ok {
-			pending = add(pending, r)
+			q.Pending = add(q.Pending, r)
 		}
 	}
-	if over := len(pending) - maxPending; over > 0 {
-		slices.SortStableFunc(pending, func(a, b Report) int { return int(a.Last - b.Last) })
-		pending = pending[over:]
+	if over := len(q.Pending) - maxPending; over > 0 {
+		slices.SortStableFunc(q.Pending, func(a, b Report) int { return cmp.Compare(a.Last, b.Last) })
+		q.Pending = q.Pending[over:]
 	}
-	raw, err := json.Marshal(pendingFile{Reports: pending})
-	if err != nil {
-		return err
-	}
-	return writeFile(c.pendingPath(), raw)
+	return c.writeQueue(q)
 }
 
 // add counts r into the same error of the same release, or appends it: a merge across
@@ -246,34 +233,4 @@ func add(pending []Report, r Report) []Report {
 		}
 	}
 	return append(pending, r)
-}
-
-// readPending returns the pending reports; a file that cannot be read starts over. Caller
-// holds the lock.
-func (c *Collector) readPending() []Report {
-	raw, err := readMax(c.pendingPath(), maxPendingBytes)
-	if err != nil {
-		return nil
-	}
-	var p pendingFile
-	if json.Unmarshal(raw, &p) != nil {
-		return nil
-	}
-	var out []Report
-	for _, r := range p.Reports {
-		if r, ok := r.Clean(); ok {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-// Pending returns the reports collected so far, exactly as they would be sent.
-func (c *Collector) Pending() ([]Report, error) {
-	unlock, err := c.lock()
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	return c.readPending(), nil
 }

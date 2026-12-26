@@ -30,6 +30,8 @@ type app struct {
 	in     io.Reader
 	out    io.Writer
 	reader *bufio.Reader // lazy, persistent stdin reader for question()
+	// terminal reports whether a person can answer a question nobody asked for; nil is no.
+	terminal func() bool
 }
 
 func main() {
@@ -40,11 +42,12 @@ func main() {
 	}
 
 	a := &app{
-		cfg:    cfg,
-		client: &apiproto.Client{Addr: apiAddr()},
-		errOut: os.Stderr,
-		in:     os.Stdin,
-		out:    os.Stdout,
+		cfg:      cfg,
+		client:   &apiproto.Client{Addr: apiAddr()},
+		errOut:   os.Stderr,
+		in:       os.Stdin,
+		out:      os.Stdout,
+		terminal: onTerminal,
 	}
 	a.boot = a.defaultBoot
 	os.Exit(a.run(os.Args[1:]))

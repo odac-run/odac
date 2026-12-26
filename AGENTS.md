@@ -17,7 +17,7 @@ Most architectural invariants live next to the code they govern, in a package-le
 |---|---|---|
 | Backups | `internal/backup/AGENTS.md` | odac-backup boundary and wire protocol, helper containment, thinning, shared targets, verification, consistency and dumps, scheduling and handover, restores, snapshots, server identity, owner claims, settings secrets |
 | Analytics (server) | `internal/analytics/AGENTS.md` | proxy drain and final drain, collection gating, spool immutability and drop accounting, update-overlap locking, GeoIP install by rename, no personal data, end-to-end test |
-| Error reports | `internal/report/AGENTS.md` | what a report may hold, crash trace parsing, crash file locks, unasked deaths, recovered panics, consent. **Read it before adding a `recover` or a report field.** |
+| Error reports | `internal/report/AGENTS.md` | what a report may hold, crash trace parsing, crash file locks, unasked deaths, recovered panics, consent, the queue and batches. **Read it before adding a `recover` or a report field.** |
 | Proxy | `internal/proxy/AGENTS.md` | analytics capture (no blocking, bounded buffers, salt and raw data never leave, panics recovered), linear host resolution, HTTP/3 handover, cache and `ModifyResponse`, `Rewrite` vs `Director`, page cache, verdict cache, early hints, unix socket dial, signed connection headers |
 | Domains / SSL / mTLS | `internal/domains/AGENTS.md` | certificate issuance (preflight, holds, Let's Encrypt limits), client certificate policy, scope, per-host issuers, imports, CA keys, certificate store, app narrowing of mTLS actions |
 | DNS nameservers | `internal/dataplane/AGENTS.md` | per-zone nameserver hosts, sticky automatic address, retired names, operator records |

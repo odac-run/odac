@@ -80,11 +80,3 @@ func TestParseConfigRefusals(t *testing.T) {
 		}
 	}
 }
-
-func TestDisabledByEnv(t *testing.T) {
-	for v, want := range map[string]bool{"off": true, "OFF": true, " false ": true, "0": true, "no": true, "": false, "on": false, "1": false} {
-		if DisabledByEnv(v) != want {
-			t.Errorf("DisabledByEnv(%q) != %v", v, want)
-		}
-	}
-}

@@ -258,8 +258,9 @@ var appDeniedActions = map[string]bool{
 // bind-mounts a host path into a helper (host root), a restore overwrites
 // another app's data, a key opens every backup on its target, and a snapshot
 // is the same data and the same restore. No handler there narrows by caller,
-// so none of it is safe to grant.
-var appDeniedNamespaces = []string{"backup.", "snapshot."}
+// so none of it is safe to grant. Error reports are closed because their consent
+// is the owner's alone.
+var appDeniedNamespaces = []string{"backup.", "report.", "snapshot."}
 
 // AppMayCall reports whether an app token is ever allowed to call an action.
 // Grant-time validation uses it too, but the authoritative check is the one

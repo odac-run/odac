@@ -193,11 +193,7 @@ func collect(t *testing.T, c *Collector) []Report {
 	if err := c.Collect(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Pending()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return got
+	return c.readQueue().Pending
 }
 
 func TestCrashesOfARealProcess(t *testing.T) {
@@ -228,7 +224,7 @@ func TestCrashesOfARealProcess(t *testing.T) {
 			if left := files(t, base); len(left) != 0 {
 				t.Errorf("left %v", left)
 			}
-			raw, _ := os.ReadFile(filepath.Join(reportsDir(base), "pending.json"))
+			raw, _ := os.ReadFile(filepath.Join(reportsDir(base), queueFile))
 			for _, s := range []string{"alice", "hunter2", "example.test", "secret", "stolen", "home", "/tmp"} {
 				if strings.Contains(string(raw), s) {
 					t.Errorf("%q reached the report: %s", s, raw)
@@ -311,8 +307,8 @@ func TestWithoutConsentNothingIsKept(t *testing.T) {
 	if left := files(t, base); len(left) != 0 {
 		t.Errorf("left %v", left)
 	}
-	if _, err := os.Stat(filepath.Join(reportsDir(base), "pending.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("pending file: %v", err)
+	if _, err := os.Stat(filepath.Join(reportsDir(base), queueFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("queue file: %v", err)
 	}
 }
 
@@ -483,9 +479,8 @@ func TestPendingIsBounded(t *testing.T) {
 	if err := c.addPending(many); err != nil {
 		t.Fatal(err)
 	}
-	got, err := c.Pending()
-	if err != nil || len(got) != maxPending || got[0].Last != 20 {
-		t.Fatalf("%d reports, %v", len(got), err)
+	if got := c.readQueue().Pending; len(got) != maxPending || got[0].Last != 20 {
+		t.Fatalf("%d reports", len(got))
 	}
 }
 
