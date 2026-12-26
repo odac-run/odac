@@ -30,6 +30,10 @@
 curl -sL https://get.odac.run | sudo bash
 ```
 
+<p align="center">
+  <img src="https://odac.run/assets/img/github/odac/terminal.gif?v=1" width="800" alt="Terminal recording: one command installs ODAC, a second one adds Redis, and the app list shows it running">
+</p>
+
 This command:
 
 - 🐳 **Installs Docker** automatically if it's missing from your system.
@@ -54,6 +58,10 @@ odac app create
 ## ☁️ ODAC Cloud
 
 Connect your servers to **ODAC Cloud** for a unified dashboard experience. Manage multiple servers, view aggregated metrics, and deploy apps from a single interface.
+
+<p align="center">
+  <img src="https://odac.run/assets/img/github/odac/panel.gif?v=1" width="800" alt="ODAC Cloud recording: a GitHub repository is dragged onto the canvas, ODAC builds and deploys it, and its live CPU and RAM usage opens">
+</p>
 
 Sign in at [app.odac.run](https://app.odac.run), create a project, and run the install command it shows on your server to connect it.
 
