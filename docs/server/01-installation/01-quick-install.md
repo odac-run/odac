@@ -31,8 +31,3 @@ To access the latest experimental features and early updates, you can use the be
 ```bash
 curl -sL https://get.odac.run/beta | sudo bash
 ```
-
-#### Windows (Beta)
-```powershell
-iex (iwr -useb 'https://get.odac.run/beta')
-```

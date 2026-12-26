@@ -13,7 +13,7 @@
 *   🛠️ **Zero-Bloat Architecture:** Engineered for maximum efficiency, leaving almost all system resources for your applications. No external dependencies like Redis, Postgres, Nginx, or Traefik required. Just download and run.
 *   ⚡ **Next-Gen Performance:** Built-in Go Proxy automatically upgrades legacy apps (Node.js, PHP, Python) to HTTP/3 (QUIC) and 0-RTT. Adaptive Smart Cache keeps hot static assets in memory and serves 103 Early Hints before your app even responds. Get instant page loads without changing a single line of code.
 *   🚀 **Zero-Config Deployment:** Push your code, and ODAC handles the build, ports, and reverse proxying automatically.
-*   🔄 **Zero-Downtime Infrastructure:** ODAC updates itself with zero downtime and automatic rollbacks. For your apps, it uses true Blue-Green deployments with TCP Readiness Probes: traffic atomically switches only when your new container is fully booted and listening, ensuring 100% uptime.
+*   🔄 **Zero-Downtime Infrastructure:** ODAC updates itself with zero downtime and automatic rollbacks. For your apps, it uses true Blue-Green deployments with TCP Readiness Probes: traffic switches atomically, and only once your new container is booted and listening. Until then, the old one keeps serving.
 *   🐳 **Secure Isolation:** Applications run in isolated lightweight containers, preventing "noisy neighbor" issues.
 *   🔒 **Autopilot Security:** Zero-touch SSL generation, auto-renewal, and strict traffic analysis (Replay Attack protection).
 *   📬 **Built-in Mail Server:** A production-ready SMTP/IMAP server included. No need for external email services.
@@ -24,18 +24,10 @@
 
 ## 🚀 Quick Start
 
-> 🔥 **Install with a single command. Works on Linux, macOS, and Windows.**
-
-#### Linux & macOS
+> 🔥 **Install with a single command. Works on Linux and macOS.**
 
 ```bash
 curl -sL https://get.odac.run | sudo bash
-```
-
-#### Windows (PowerShell)
-
-```powershell
-irm https://get.odac.run | iex
 ```
 
 This command:
@@ -53,23 +45,24 @@ After installation, simply run `odac` to view the **System Dashboard**, status, 
 odac
 ```
 
-To deploy a new application from a repository or template:
+To deploy a new application from a Git repository, a template, or a public Docker image:
 
 ```bash
 odac app create
 ```
 
-## ☁️ ODAC Cloud (Beta)
+## ☁️ ODAC Cloud
 
 Connect your servers to **ODAC Cloud** for a unified dashboard experience. Manage multiple servers, view aggregated metrics, and deploy apps from a single interface.
 
-> 🚧 **Closed Beta:** ODAC Cloud is currently in closed beta. [Join the waitlist](https://odac.run) to get early access.
+Sign in at [app.odac.run](https://app.odac.run), create a project, and run the install command it shows on your server to connect it.
 
 *   **Remote Management:** Control your servers from anywhere.
 *   **Real-Time Metrics:** Visualize detailed performance data.
 *   **HTTP Analytics:** Privacy-first, cookieless analytics measured at the proxy with non-blocking capture. Explore pageviews, response time histograms, status code health, 404s, bot breakdowns, and live traffic maps in the dashboard, backed by per-domain toggles, local GeoIP resolution, and resilient local spooling across updates or disconnects.
 *   **Multi-Server Aggregation:** Manage your entire fleet in one place.
 *   **Secure Tunnels:** No public IP? No problem. Access self-hosted apps behind NAT, firewalls, or private networks through ODAC Cloud without port forwarding. Tunnels are private by default: only you can access your own apps. ODAC maintains a persistent, multiplexed connection to the cloud and relays traffic directly to your local apps with minimal latency.
+
 ## 📚 Documentation
 
 For more detailed information and API reference, please check out our [official documentation website](https://odac.run/docs).
