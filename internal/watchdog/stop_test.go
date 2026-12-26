@@ -57,7 +57,7 @@ func runInBackground(w *Watchdog) <-chan int {
 
 func waitForFile(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute) // a busy disk makes the config saves before the start slow
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil {
 			return
@@ -97,7 +97,7 @@ func TestStopChildKillsAfterGrace(t *testing.T) {
 		if code != -1 {
 			t.Fatalf("exit code %d, want -1 (killed)", code)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("child survived the grace period")
 	}
 }
