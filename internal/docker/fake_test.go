@@ -113,6 +113,8 @@ type fakeAPI struct {
 	execCodes   map[string]int    // command -> exit code
 
 	statsBody string
+	// statsQueue answers before statsBody, one entry per read.
+	statsQueue []string
 
 	netConnects    [][2]string
 	netDisconnects [][2]string
@@ -287,8 +289,14 @@ func (f *fakeAPI) ContainerRename(_ context.Context, id, newName string) error {
 }
 
 func (f *fakeAPI) ContainerStatsOneShot(context.Context, string) (container.StatsResponseReader, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body := f.statsBody
+	if len(f.statsQueue) > 0 {
+		body, f.statsQueue = f.statsQueue[0], f.statsQueue[1:]
+	}
 	return container.StatsResponseReader{
-		Body: io.NopCloser(bytes.NewReader([]byte(f.statsBody))),
+		Body: io.NopCloser(bytes.NewReader([]byte(body))),
 	}, nil
 }
 

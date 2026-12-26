@@ -199,6 +199,10 @@ type Client struct {
 	activeBuilds map[string]bool
 	buildLoggers map[string]*applog.Logger
 
+	// cpuSamples holds the last CPU counters of each container by name, the
+	// baseline of the next GetStats; guarded by mu.
+	cpuSamples map[string]cpuSample
+
 	// images caches what app.list reports per image ID (ImageDigest,
 	// ImageVersionMeta), one inspect per ID.
 	images imageInfoCache
@@ -262,6 +266,7 @@ func New(api API, opts Options) *Client {
 		buildCacheKeep: opts.BuildCacheKeep,
 		activeBuilds:   map[string]bool{},
 		buildLoggers:   map[string]*applog.Logger{},
+		cpuSamples:     map[string]cpuSample{},
 	}
 	if _, err := api.Ping(context.Background()); err == nil {
 		c.available = true
@@ -1449,16 +1454,81 @@ type DiskIO struct {
 	Write uint64 `json:"write"`
 }
 
-// GetStats returns one-shot CPU/memory/network stats (nil on errors),
-// reproducing Node's delta math and 2-decimal rounding.
+const (
+	// cpuSampleGap is how far apart the two reads of a container without a
+	// usable baseline are.
+	cpuSampleGap = 250 * time.Millisecond
+	// cpuSampleMin is the shortest span worth a percentage: the counters move
+	// in 10 ms steps. A call sooner than that repeats the last answer.
+	cpuSampleMin = 100 * time.Millisecond
+	// cpuSampleMax is the age past which a baseline would answer with an
+	// average of the gap (an agent that was offline) instead of the load now.
+	cpuSampleMax = 5 * time.Minute
+)
+
+// cpuSample is one read of a container's cumulative CPU counters.
+type cpuSample struct {
+	id      string
+	at      time.Time
+	cpu     container.CPUStats
+	percent float64
+}
+
+// GetStats returns current CPU/memory/network stats (nil on errors). CPU is
+// the load since the previous call for the same container: the engine fills
+// precpu_stats only when it is asked to wait a second or two per container,
+// which app.stats, sent every second to an open panel, cannot afford.
 func (c *Client) GetStats(name string, nowMs int64) *Stats {
 	if !c.available {
 		return nil
 	}
+	raw := c.readStats(name)
+	if raw == nil {
+		return nil
+	}
+	// Engines older than API 1.41 ignore one-shot and send both reads.
+	if raw.PreCPUStats.SystemUsage > 0 {
+		return computeStats(raw, nowMs)
+	}
+
+	now := time.Now()
+	c.mu.Lock()
+	last, ok := c.cpuSamples[name]
+	c.mu.Unlock()
+	age := now.Sub(last.at)
+	if ok && last.id == raw.ID && age < cpuSampleMin {
+		s := computeStats(raw, nowMs)
+		s.CPUPercent = last.percent
+		return s
+	}
+	// A counter that went back means the container was restarted.
+	if !ok || last.id != raw.ID || age > cpuSampleMax ||
+		raw.CPUStats.CPUUsage.TotalUsage < last.cpu.CPUUsage.TotalUsage {
+		last.cpu = raw.CPUStats
+		time.Sleep(cpuSampleGap)
+		if raw = c.readStats(name); raw == nil {
+			return nil
+		}
+		now = time.Now()
+	}
+	raw.PreCPUStats = last.cpu
+	s := computeStats(raw, nowMs)
+	c.mu.Lock()
+	c.cpuSamples[name] = cpuSample{id: raw.ID, at: now, cpu: raw.CPUStats, percent: s.CPUPercent}
+	c.mu.Unlock()
+	return s
+}
+
+// readStats reads a container's counters once (nil on errors).
+func (c *Client) readStats(name string) *container.StatsResponse {
 	resp, err := c.api.ContainerStatsOneShot(context.Background(), name)
 	if err != nil {
 		if !client.IsErrNotFound(err) {
 			c.log.Error("Failed to get stats for %s: %s", name, err.Error())
+		} else {
+			c.mu.Lock()
+			delete(c.cpuSamples, name)
+			c.mu.Unlock()
 		}
 		return nil
 	}
@@ -1469,7 +1539,7 @@ func (c *Client) GetStats(name string, nowMs int64) *Stats {
 		c.log.Error("Failed to get stats for %s: %s", name, err.Error())
 		return nil
 	}
-	return computeStats(&raw, nowMs)
+	return &raw
 }
 
 // computeStats ports the stats math so it is testable without a daemon.
