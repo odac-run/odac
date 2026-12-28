@@ -198,6 +198,8 @@ func TestExtractRefusesHostileArchives(t *testing.T) {
 		"absolute link":         {ok, {name: "a", link: "/etc/passwd"}},
 		"links that climb together": {ok, {name: "d/e/f", body: "x"},
 			{name: "d/e/up", link: ".."}, {name: "z", link: "d/e/up/../.."}},
+		"links that climb past a missing directory": {ok, {name: "d/e/f", body: "x"},
+			{name: "d/e/up", link: ".."}, {name: "z", link: "d/e/up/missing/../../../etc/passwd"}},
 		"link loop":            {ok, {name: "a", link: "b"}, {name: "b", link: "a"}},
 		"write through a link": {ok, {name: "a", link: "."}, {name: "a/evil", body: "x"}},
 		"file as directory":    {ok, {name: "index.html/evil", body: "x"}},
@@ -254,6 +256,20 @@ func refused(t *testing.T, archive string, limits Limits) {
 			t.Errorf("%s was written outside the target", p)
 		}
 	}
+}
+
+func TestExtractKeepsLinksThatStayInside(t *testing.T) {
+	members := []member{{name: "d/e/f", body: "x"}, {name: "index.html", body: "x"},
+		{name: "d/e/up", link: ".."}, {name: "z", link: "d/e/up/e/f"}, {name: "later", link: "dist/missing/../app.js"}}
+	eachFormat(t, members, func(t *testing.T, archive string) {
+		dest := t.TempDir()
+		if _, err := Extract(context.Background(), archive, dest, DefaultLimits); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.Readlink(filepath.Join(dest, "later")); err != nil || got != "dist/missing/../app.js" {
+			t.Errorf("dangling link: %q, %v", got, err)
+		}
+	})
 }
 
 func TestExtractCountsWhatItWrites(t *testing.T) {

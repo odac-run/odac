@@ -70,6 +70,10 @@ const (
 	maxHeldNames = 64 << 20
 	// nameOverhead is what a held name costs besides its bytes, rounded up.
 	nameOverhead = 64
+	// maxLinkHops is how many links one path may lead through, as on Linux, and
+	// maxLinkSteps bounds the path elements walked to check all of them.
+	maxLinkHops  = 40
+	maxLinkSteps = 5_000_000
 	// maxEnvFiles bounds the names Result.EnvFiles reports.
 	maxEnvFiles = 20
 )
@@ -682,7 +686,8 @@ func (w *writer) queueLink(name string, e entry) error {
 // link creates the symlinks once every file is written, so nothing is ever
 // written through one, then resolves each. The check in queueLink reads the
 // target as text; two links together can still climb out (a -> x/.. through
-// x -> b/c), and only following them shows it.
+// x -> b/c), and only following them shows it. The file system alone cannot
+// say either: it stops at a missing directory, which may exist later.
 func (w *writer) link() error {
 	for _, l := range w.links {
 		if err := w.mkdir(path.Dir(l.name)); err != nil {
@@ -695,10 +700,57 @@ func (w *writer) link() error {
 			return err
 		}
 	}
+	targets := make(map[string]string, len(w.links))
 	for _, l := range w.links {
+		targets[l.name] = l.link
+	}
+	steps := 0
+	for _, l := range w.links {
+		if err := w.ctx.Err(); err != nil {
+			return err
+		}
+		if !staysInside(l.name, targets, &steps) {
+			return refuse("the link %s points outside the project", quote(l.name))
+		}
 		if _, err := w.root.Stat(filepath.FromSlash(l.name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return refuse("the link %s points outside the project", quote(l.name))
 		}
 	}
 	return nil
+}
+
+// staysInside follows name through links (path to target) and reports whether
+// it never climbs above the root. An element that does not exist counts as a
+// directory. steps adds up over all calls, see maxLinkSteps.
+func staysInside(name string, links map[string]string, steps *int) bool {
+	var at []string
+	rest := strings.Split(name, "/")
+	for hops := 0; len(rest) > 0; {
+		if *steps++; *steps > maxLinkSteps {
+			return false
+		}
+		part := rest[0]
+		rest = rest[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			if len(at) == 0 {
+				return false
+			}
+			at = at[:len(at)-1]
+			continue
+		}
+		at = append(at, part)
+		target, ok := links[strings.Join(at, "/")]
+		if !ok {
+			continue
+		}
+		if hops++; hops > maxLinkHops {
+			return false
+		}
+		at = at[:len(at)-1]
+		rest = append(strings.Split(target, "/"), rest...)
+	}
+	return true
 }
