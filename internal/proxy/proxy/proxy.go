@@ -513,7 +513,8 @@ func (p *Proxy) setEdgeHeaders(h http.Header, r *http.Request) {
 // errorHandler answers a request the app could not. It must always write something: a
 // handler that returns silently is answered with an empty 200 by the server.
 func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, context.Canceled) {
+	revoked := errors.Is(context.Cause(r.Context()), errClientAuthEnded)
+	if errors.Is(err, context.Canceled) && !revoked {
 		return // the client is gone
 	}
 
@@ -524,7 +525,11 @@ func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) 
 	p.mu.RLock()
 	site, _ := p.resolveDomain(host)
 	p.mu.RUnlock()
-	p.writeError(w, r, host, site, upstreamFailure(err), errorpage.Options{RequestID: id})
+	kind := upstreamFailure(err)
+	if revoked {
+		kind = errorpage.CertificateRequired
+	}
+	p.writeError(w, r, host, site, kind, errorpage.Options{RequestID: id})
 }
 
 // upstreamFailure tells an app that cannot be reached from one that is too slow and one
