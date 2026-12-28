@@ -487,6 +487,26 @@ func TestStoredArchivesStayInTheAppsDirectory(t *testing.T) {
 	}
 }
 
+// Storing the version that runs again must not lose it when the copy fails.
+func TestStoreArchiveKeepsTheOldOneOnFailure(t *testing.T) {
+	appDir := t.TempDir()
+	upload := map[string]any{"sha256": "aa", "format": "zip"}
+	src := filepath.Join(t.TempDir(), "src")
+	os.WriteFile(src, []byte("good"), 0o600)
+	if err := storeArchive(src, appDir, upload); err != nil {
+		t.Fatal(err)
+	}
+	if err := storeArchive(t.TempDir(), appDir, upload); err == nil { // reading a directory fails
+		t.Fatal("stored a directory")
+	}
+	if raw, err := os.ReadFile(keptArchive(appDir, upload)); err != nil || string(raw) != "good" {
+		t.Errorf("kept = %q, %v", raw, err)
+	}
+	if got := dirNames(filepath.Join(appDir, keptDir)); len(got) != 1 {
+		t.Errorf("left %v", got)
+	}
+}
+
 func TestRedeployGitRefusesASource(t *testing.T) {
 	fx := newUploadFixture(t, []any{map[string]any{"id": float64(1), "name": "web", "type": "git", "url": "https://github.com/a/b.git"}})
 	if r := fx.m.Redeploy(RedeployPayload{Container: "web", Source: "up1"}); r.Status || len(fx.dock.buildCalls) != 0 {

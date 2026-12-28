@@ -685,6 +685,9 @@ func (m *Manager) returnToBuild(name, imageName, previous string, id float64, st
 		m.log.Error("Could not return %s to build %s: %s", name, previous, err.Error())
 		return
 	}
+	// The failed build has no name left. Its container, if it still exists,
+	// keeps it until the next deploy's sweep.
+	defer m.deps.Docker.PruneDanglingImages()
 	if !stopped {
 		return
 	}

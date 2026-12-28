@@ -389,7 +389,12 @@ func (m *Manager) SweepSources() {
 	}
 	for _, entry := range entries {
 		dir := filepath.Join(root, entry.Name())
-		if time.Since(lastWrite(dir)) < sourceTTL || !m.holdUpload(entry.Name()) {
+		if !m.holdUpload(entry.Name()) {
+			continue
+		}
+		// Held first: an operation that just ended may have made it fresh.
+		if time.Since(lastWrite(dir)) < sourceTTL {
+			m.releaseUpload(entry.Name())
 			continue
 		}
 		if err := os.RemoveAll(dir); err != nil {
@@ -608,11 +613,11 @@ func storeArchive(src, appDir string, upload map[string]any) error {
 		return err
 	}
 	defer in.Close()
+	// Renamed into place: a redeploy of the running version's own file must not
+	// lose the kept one to a full disk.
 	dst := keptArchive("", upload)
-	if err := root.RemoveAll(dst); err != nil {
-		return err
-	}
-	out, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp := dst + ".tmp-" + generateRuntimeID("")
+	out, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -623,8 +628,11 @@ func storeArchive(src, appDir string, upload map[string]any) error {
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil {
+		err = root.Rename(tmp, dst)
+	}
 	if err != nil {
-		root.Remove(dst)
+		root.Remove(tmp)
 	}
 	return err
 }

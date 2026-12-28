@@ -48,7 +48,13 @@ func (m *Manager) newGitSource(name, url, branch, token string, dev bool) *codeS
 			}
 		},
 		summarize: func(log *applog.BuildControl) { recordBuildCommit(log, deployedCommit(head, "")) },
-		failed:    func(bool) { os.RemoveAll(appDir) },
+		// A recorded app that did not start is started again by the pulse. Its
+		// directory holds its volumes, and in dev mode the code it runs.
+		failed: func(recorded bool) {
+			if !recorded {
+				os.RemoveAll(appDir)
+			}
+		},
 	}
 }
 
