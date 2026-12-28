@@ -158,6 +158,8 @@ func TestAppCreateVariants(t *testing.T) {
 		{"dev app type", []string{"app", "create", "node", "-D"}, "",
 			[]any{map[string]any{"type": "app", "app": "node", "dev": true}}},
 		{"plain type string", []string{"app", "create", "node"}, "", []any{"node"}},
+		{"image without a name", []string{"app", "create", "-t", "image"}, "\n",
+			[]any{map[string]any{"type": "image", "image": ""}}},
 		{"git by url and name alone", []string{"app", "create", "-n", "my-app", "-u", "https://github.com/x/repo.git"}, "",
 			[]any{map[string]any{"type": "git", "url": "https://github.com/x/repo.git",
 				"name": "my-app", "branch": nil, "token": nil, "dev": false}}},

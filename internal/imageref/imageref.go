@@ -118,8 +118,14 @@ func parseLink(s string, hadScheme bool) (Ref, error) {
 	case "github.com":
 		return parseGitHub(parts)
 	case Quay:
-		if len(parts) >= 3 && parts[0] == "repository" {
-			repo, tag, _ := strings.Cut(parts[2], ":")
+		if parts[0] == "repository" {
+			if len(parts) < 3 {
+				return Ref{}, ErrInvalid // an organization's page names no image
+			}
+			repo, tag, tagged := strings.Cut(parts[2], ":")
+			if tagged && tag == "" {
+				return Ref{}, ErrInvalid
+			}
 			return build(Quay, parts[1]+"/"+repo, tag)
 		}
 	}

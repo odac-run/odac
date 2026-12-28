@@ -462,7 +462,7 @@ func appCreateAction(a *app, args []string) int {
 	if typ == "image" && image == "" {
 		image = a.question(__("Enter the Docker image name or link: "))
 	}
-	if image != "" {
+	if typ == "image" || image != "" {
 		return appCreateImage(a, image, name)
 	}
 
