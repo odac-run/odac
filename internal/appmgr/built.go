@@ -476,7 +476,9 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 			m.deps.Docker.Remove(greenName)
 			m.cleanupGreenArtifacts(greenName)
 		}
-		if rebuilt && !m.appDeleted(idNum) {
+		if rebuilt && m.appDeleted(idNum) {
+			m.dropAbandonedBuild(name, imageName)
+		} else if rebuilt {
 			previous, _ := app[buildIDKey].(string)
 			m.returnToBuild(name, imageName, previous, idNum, stopped)
 		}
@@ -485,6 +487,16 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 			return res(false, err.Error())
 		}
 		return res(false, __("Redeploy failed: %s", err.Error()))
+	}
+
+	// abandon ends a deploy whose app was deleted under it. The delete ran
+	// beside it, so what the deploy made since then is its own to remove.
+	abandon := func(phase string) *api.Result {
+		logCtrl.Finalize(false)
+		if rebuilt {
+			m.dropAbandonedBuild(name, imageName)
+		}
+		return res(false, "App was deleted during "+phase+" phase.")
 	}
 
 	// Step 1: fetch the latest code (app still running -> zero downtime).
@@ -509,7 +521,7 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 	}
 
 	if m.appDeleted(idNum) {
-		return res(false, "App was deleted during "+src.step+" phase.")
+		return abandon(src.step)
 	}
 
 	// Step 2: rebuild the image (app still running on the old one).
@@ -524,7 +536,7 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 	rebuilt = true
 
 	if m.appDeleted(idNum) {
-		return res(false, "App was deleted during build phase.")
+		return abandon("build")
 	}
 	if src.built != nil {
 		if err := src.built(); err != nil {
@@ -581,6 +593,11 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 		logCtrl.EndPhase("proxy_propagation", true)
 	}
 
+	// A deleted app ends the switch without an error.
+	if m.appDeleted(idNum) {
+		return abandon("deploy")
+	}
+
 	// The build is live: keep its image for a rollback, and record what it
 	// deployed in its summary, which is where a rollback reads it back.
 	if src.summarize != nil {
@@ -610,7 +627,10 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 		src.describe(app)
 		m.saveAppsLocked()
 	})
-	if recorded && src.live != nil {
+	if !recorded {
+		return abandon("deploy")
+	}
+	if src.live != nil {
 		src.live()
 	}
 
@@ -629,6 +649,28 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 	m.hubTrigger("app.list")
 	logCtrl.Finalize(true)
 	return res(true, __("App %s redeployed successfully.", name))
+}
+
+// dropAbandonedBuild removes the container, the image and the kept builds a
+// deploy left under the name of an app that was deleted meanwhile, unless a new
+// app took the name.
+func (m *Manager) dropAbandonedBuild(name, imageName string) {
+	taken := false
+	m.cfg.View(func() {
+		if app := m.getLocked(name); app != nil {
+			taken = app["_deleted"] != true
+		}
+	})
+	m.mu.Lock()
+	taken = taken || m.creating[name]
+	m.mu.Unlock()
+	if taken {
+		return
+	}
+	m.deps.Docker.Stop(name)
+	m.deps.Docker.Remove(name)
+	m.removeBuildTags(name)
+	m.deps.Docker.RemoveImage(imageName)
 }
 
 // returnToBuild undoes what a failed redeploy did to the version that was live.

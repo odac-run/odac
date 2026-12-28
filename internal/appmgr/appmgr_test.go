@@ -233,6 +233,7 @@ func (f *fakeDocker) RemoveImage(imageName string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removedImages = append(f.removedImages, imageName)
+	delete(f.images, imageName)
 }
 
 func (f *fakeDocker) PruneDanglingImages() {
