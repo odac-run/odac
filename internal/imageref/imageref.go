@@ -186,6 +186,11 @@ func parseReference(s string) (Ref, error) {
 func build(registry, repo, tag string) (Ref, error) {
 	repo = strings.ToLower(repo)
 	if registry == DockerHub {
+		// Counted before the prefix goes: the engine drops a second "library/"
+		// itself, which would turn library/library/odac-x into a local image.
+		if strings.Count(repo, "/") > 1 {
+			return Ref{}, ErrInvalid
+		}
 		repo = strings.TrimPrefix(repo, "library/")
 	}
 	if tag == "" {
@@ -196,7 +201,7 @@ func build(registry, repo, tag string) (Ref, error) {
 	}
 	depth := strings.Count(repo, "/") + 1
 	if registry == DockerHub {
-		if depth > 2 || hexIDRE.MatchString(repo) {
+		if hexIDRE.MatchString(repo) {
 			return Ref{}, ErrInvalid
 		}
 		if depth == 1 && (repo == "odac" || strings.HasPrefix(repo, "odac-")) {
