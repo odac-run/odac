@@ -295,14 +295,21 @@ func (d *DNS) expectedNameserverHosts(domain string, ips dnsconfig.IPConfig) (ho
 	return hosts, editable, exists
 }
 
+// resolveRecordAddress is the address odac-dns answers with for a record: an
+// empty or a loopback value stands for the server's own address. It is "" while
+// the server knows no public one.
 func resolveRecordAddress(val, rtype, name string, ips dnsconfig.IPConfig) string {
-	if val != "dynamic" {
+	loopback, family := "127.0.0.1", "ipv4"
+	if rtype == "AAAA" {
+		loopback, family = "::1", "ipv6"
+	}
+	if val != "" && val != loopback {
 		return val
 	}
-	if rtype == "AAAA" {
-		return ips.AddressFor(name, "ipv6")
+	if addr := ips.AddressFor(name, family); isPublicOwn(addr, ips) {
+		return addr
 	}
-	return ips.AddressFor(name, "ipv4")
+	return ""
 }
 
 func (d *DNS) unknownCheckResult(domain string) api.Result {

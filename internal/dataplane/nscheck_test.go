@@ -736,3 +736,24 @@ func TestResolveNSServersPrefersTheReachableFamily(t *testing.T) {
 		t.Errorf("servers without IPv4 = %v, want %v", got, want)
 	}
 }
+
+// A nameserver record left empty or on loopback is served with the server's own
+// address, so that is what the parent's glue is compared with.
+func TestResolveRecordAddress(t *testing.T) {
+	ips := ipConfig([]IPEntry{pub("203.0.113.1", ""), pub("203.0.113.2", "ns2.example.com")}, []IPEntry{pub("2001:db8::1", "")}, "203.0.113.1")
+	for _, tc := range []struct{ value, rtype, name, want string }{
+		{"", "A", "ns1.example.com", "203.0.113.1"},
+		{"127.0.0.1", "A", "ns1.example.com", "203.0.113.1"},
+		{"127.0.0.1", "A", "ns2.example.com", "203.0.113.2"},
+		{"", "AAAA", "ns1.example.com", "2001:db8::1"},
+		{"::1", "AAAA", "ns1.example.com", "2001:db8::1"},
+		{"198.51.100.7", "A", "ns1.example.com", "198.51.100.7"},
+	} {
+		if got := resolveRecordAddress(tc.value, tc.rtype, tc.name, ips); got != tc.want {
+			t.Errorf("%s %q on %s = %q, want %q", tc.rtype, tc.value, tc.name, got, tc.want)
+		}
+	}
+	if got := resolveRecordAddress("127.0.0.1", "A", "ns1.example.com", ipConfig(nil, nil, "127.0.0.1")); got != "" {
+		t.Errorf("without a known address = %q, want none", got)
+	}
+}
