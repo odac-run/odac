@@ -11,6 +11,8 @@ import (
 	"github.com/kopia/kopia/repo/object"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/snapshotfs"
+
+	"odac/internal/diskspace"
 )
 
 // SpaceReport is what a repository's storage looks like, for the manager's
@@ -38,6 +40,13 @@ type SpaceReport struct {
 type Freed struct {
 	Repo int64 `json:"repo"`
 	Job  int64 `json:"job"`
+}
+
+// diskSpace reports the bytes free to this process and the size of the
+// file system holding dir.
+func diskSpace(dir string) (avail, total int64, ok bool) {
+	a, t, ok := diskspace.Of(dir)
+	return diskspace.Signed(a), diskspace.Signed(t), ok
 }
 
 // FreeSpace reports a filesystem repository's disk; -1 for both where
