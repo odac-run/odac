@@ -42,6 +42,8 @@ Proxied (orange cloud) domains work. Set them up like this:
 
 **Always Use HTTPS** can stay on in **Full** mode. Firewall rules, bot challenges and login pages (such as Cloudflare Access) must let `/.well-known/acme-challenge/` through.
 
+**Required client certificates** and a CDN that upgrades requests to HTTPS exclude HTTP-01. A domain set to `required` ([Client Certificates](../06-domain/04-client-certificates.md)) refuses every HTTPS connection without a client certificate, and Let's Encrypt, sent to HTTPS by the CDN, has none. Let the CDN leave `/.well-known/acme-challenge/` on HTTP, or point the nameservers to ODAC so that DNS-01 works. Without a CDN nothing is needed: the token is fetched over port 80.
+
 > **Note:** mail clients that connect to `mail.example.com` need that name in the certificate. If you use ODAC's mail on this domain, make sure its DNS record exists.
 
 ### Why a Certificate Is on Hold
