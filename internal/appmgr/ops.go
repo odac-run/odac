@@ -181,6 +181,7 @@ func (m *Manager) deleteApp(caller api.Caller, id any, purge, snapshot bool) *ap
 	m.mu.Lock()
 	delete(m.processing, idNum)
 	delete(m.creating, name)
+	delete(m.imageRetries, idNum)
 	m.mu.Unlock()
 
 	m.Stop(idNum)

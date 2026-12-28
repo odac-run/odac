@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"odac/internal/api"
 	"odac/internal/diskspace"
@@ -314,10 +315,22 @@ func (m *Manager) imageInUse(id any, image string) bool {
 	return used
 }
 
-// stopRetrying turns an app off whose image was refused for good, or whose
-// install did not finish: the check pulse starts an active app again every
-// second, and here each try can be a full download. The operator's start
-// tries again.
+// imageBackoff is the wait before the pulse tries an installed app's image
+// again, the last step repeating.
+var imageBackoff = []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
+
+// imageRetry is how often in a row an app's image failed, and when the pulse
+// may start the app again.
+type imageRetry struct {
+	failures int
+	at       time.Time
+}
+
+// stopRetrying keeps the check pulse, which starts an active app again every
+// second, from turning each try into a download. An app whose image was refused
+// for good, or whose install did not finish, is turned off. An installed one may
+// only have met a rate limit or a registry that is down, so it stays active and
+// is tried less and less often. The operator's start always tries at once.
 func (m *Manager) stopRetrying(id any, install bool, err error) {
 	var refusal *docker.ImageError
 	if !errors.As(err, &refusal) {
@@ -326,5 +339,25 @@ func (m *Manager) stopRetrying(id any, install bool, err error) {
 	if install || refusal.Reason == docker.ImagePlatform || refusal.Reason == docker.ImageTooLarge {
 		m.log.Error("App %s is stopped: its image was refused (%s)", jsString(id), refusal.Reason)
 		m.set(id, map[string]any{"active": false})
+		return
+	}
+	key, ok := id.(float64)
+	if !ok {
+		return
+	}
+	m.mu.Lock()
+	retry := m.imageRetries[key]
+	wait := imageBackoff[min(retry.failures, len(imageBackoff)-1)]
+	m.imageRetries[key] = imageRetry{failures: retry.failures + 1, at: time.Now().Add(wait)}
+	m.mu.Unlock()
+	m.log.Error("App %s has no image to start (%s), trying again in %s", jsString(id), refusal.Reason, wait.String())
+}
+
+// imageReady ends the backoff of an app whose image is here.
+func (m *Manager) imageReady(id any) {
+	if key, ok := id.(float64); ok {
+		m.mu.Lock()
+		delete(m.imageRetries, key)
+		m.mu.Unlock()
 	}
 }

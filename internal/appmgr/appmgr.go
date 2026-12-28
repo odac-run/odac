@@ -199,6 +199,8 @@ type Manager struct {
 	restoring  map[float64]bool          // app ids a restore holds
 	opSeq      uint64                    // processing locks released so far
 	opEnded    map[float64]uint64        // app id -> opSeq at its last release
+	// imageRetries paces the pulse for apps whose image cannot be had.
+	imageRetries map[float64]imageRetry
 
 	// Uploaded sources (upload_source.go).
 	uploadsHeld  map[string]bool // entries of the uploads directory in use
@@ -276,11 +278,12 @@ func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
 		dlog:     logx.New("App.Deploy"),
 		deps:     deps,
 
-		processing: map[float64]bool{},
-		creating:   map[string]bool{},
-		netFollow:  map[float64]bool{},
-		logStreams: map[string]*runtimeStream{},
-		loggers:    map[string]*applog.Logger{},
+		processing:   map[float64]bool{},
+		creating:     map[string]bool{},
+		imageRetries: map[float64]imageRetry{},
+		netFollow:    map[float64]bool{},
+		logStreams:   map[string]*runtimeStream{},
+		loggers:      map[string]*applog.Logger{},
 
 		uploadsHeld: map[string]bool{},
 		diskFree:    diskspace.Of,
@@ -456,6 +459,7 @@ func (m *Manager) Check() {
 		busy := m.processing[p.id] || m.creating[p.name]
 		hasStream := m.logStreams[p.name] != nil
 		tried := m.runtimeTried[p.id]
+		waiting := time.Now().Before(m.imageRetries[p.id].at)
 		m.mu.Unlock()
 		if busy {
 			continue
@@ -490,7 +494,9 @@ func (m *Manager) Check() {
 		// synchronously (Node's pre-await section of #run) so back-to-back
 		// pulses cannot double-start the app.
 		shouldRun := false
-		if !isRunning && p.status == "running" {
+		if waiting {
+			// Its image just failed to come down, see stopRetrying.
+		} else if !isRunning && p.status == "running" {
 			m.log.Log("App %s is not running. Restarting...", p.name)
 			shouldRun = true
 		} else if !isRunning && p.status != "stopped" && p.status != "errored" && p.status != "starting" && p.status != "installing" {

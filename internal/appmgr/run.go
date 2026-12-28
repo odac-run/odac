@@ -403,6 +403,7 @@ func (m *Manager) runContainer(id any, containerName, image string, logCtrl *app
 			}
 			return err
 		}
+		m.imageReady(id)
 		if s.install {
 			s.volumes = volumes
 		}

@@ -203,6 +203,43 @@ func TestInterruptedImageInstallResumes(t *testing.T) {
 	}
 }
 
+// The pulse runs every second, and each try can be a full download.
+func TestInstalledAppBacksOffWhenItsImageIsGone(t *testing.T) {
+	fx := newFixture(t, []any{map[string]any{
+		"id": float64(1), "name": "web", "type": "container", "origin": "image", "volumes": []any{},
+		"image": "nginx:latest", "ports": []any{}, "env": map[string]any{}, "active": true,
+	}})
+	pulse := func() {
+		for range 3 {
+			fx.m.Check()
+			fx.waitIdle(t)
+		}
+	}
+	fx.dock.installErr = &docker.ImageError{Reason: docker.ImageRateLimited}
+	pulse()
+	if len(fx.dock.installs) != 1 || fx.findApp("web")["active"] != true {
+		t.Fatalf("installs = %v, app = %v", fx.dock.installs, fx.findApp("web"))
+	}
+	elapse := func() {
+		fx.m.mu.Lock()
+		retry := fx.m.imageRetries[1]
+		retry.at = time.Now()
+		fx.m.imageRetries[1] = retry
+		fx.m.mu.Unlock()
+	}
+	elapse()
+	pulse()
+	if retry := fx.m.imageRetries[1]; len(fx.dock.installs) != 2 || time.Until(retry.at) < 30*time.Second {
+		t.Fatalf("installs = %v, retry = %+v", fx.dock.installs, retry)
+	}
+	elapse()
+	fx.dock.installErr = nil
+	pulse()
+	if len(fx.dock.installs) != 3 || len(fx.m.imageRetries) != 0 || fx.dock.runCallCount() != 1 {
+		t.Fatalf("installs = %v, retries = %v", fx.dock.installs, fx.m.imageRetries)
+	}
+}
+
 func TestImageInstallSeesOtherUsersOfTheTag(t *testing.T) {
 	fx := newFixture(t, []any{map[string]any{
 		"id": float64(1), "name": "db", "type": "container", "image": "docker.io/library/nginx", "ports": []any{}, "active": false,
