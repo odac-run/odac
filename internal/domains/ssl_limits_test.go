@@ -181,6 +181,29 @@ func TestRateLimitIsRespected(t *testing.T) {
 	}
 }
 
+// The CA counts an order nobody waits for any more, so cancelling every run must
+// not open the hourly limit either.
+func TestCancelledOrdersStayUnderTheHourlyLimit(t *testing.T) {
+	fx := newLimitFixture(t, vUnknown, vUnknown)
+	order := fx.orderer.handler
+	fx.orderer.handler = func(n int, o orderOpts) (string, error) {
+		if n < 50 {
+			fx.s.ssl("example.com") // cancels this run and queues another
+		}
+		return order(n, o)
+	}
+	fx.advance(3*time.Hour, func() {
+		fx.s.Renew("example.com")
+		fx.waitIdle(t)
+	})
+	if n := fx.worstHour(); n >= 5 {
+		t.Fatalf("orders in the worst hour = %d", n)
+	}
+	if len(fx.orders) < 4 {
+		t.Fatalf("orders = %d: the domain never got another try", len(fx.orders))
+	}
+}
+
 // A config change during the order must not lose the limit it ran into.
 func TestRateLimitSurvivesACancelledRun(t *testing.T) {
 	fx := newLimitFixture(t, vYes, vNo)

@@ -131,18 +131,24 @@ func step(schedule []time.Duration, count int) time.Duration {
 	return schedule[min(max(count, 1), len(schedule))-1]
 }
 
-// failed records an order the CA may have counted against the domain.
+// failed records an order the CA may have counted against the domain, and keeps
+// the next one out until failureWindow has room for it.
 func (st *domainState) failed(now time.Time) {
 	st.prevFail, st.lastFail = st.lastFail, now
+	st.interval = later(st.interval, st.allowed())
+}
+
+// allowed is when failureWindow has room for another order.
+func (st *domainState) allowed() time.Time {
+	if st.prevFail.IsZero() {
+		return time.Time{}
+	}
+	return st.prevFail.Add(failureWindow)
 }
 
 // shorten ends the backoff as soon as failureWindow has room for another order.
 func (st *domainState) shorten() {
-	allowed := time.Time{}
-	if !st.prevFail.IsZero() {
-		allowed = st.prevFail.Add(failureWindow)
-	}
-	if allowed.Before(st.interval) {
+	if allowed := st.allowed(); allowed.Before(st.interval) {
 		st.interval = allowed
 	}
 }
@@ -1031,8 +1037,9 @@ func (s *SSL) handleSSLError(domain string, err error) {
 		st.errorCount++
 		st.offlineCount = 0
 		count, wait = st.errorCount, step(orderBackoff, st.errorCount)
-		st.failed(now)
 		st.interval = now.Add(wait)
+		st.failed(now)
+		wait = st.interval.Sub(now)
 	}
 	st.nextProbe = now.Add(probeEvery)
 	s.mu.Unlock()
