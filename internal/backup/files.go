@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"odac/internal/backup/consistency"
+	"odac/internal/backup/plainfile"
 )
 
 // A volume can be one file (a config file mounted over the image's own).
@@ -86,7 +87,7 @@ func (m *Manager) planFiles(run string, plan *consistency.Plan, files []consiste
 	for _, v := range files {
 		name := consistency.FileName(v.Container)
 		dir := filepath.Join(m.runDir(run), filesDir, plan.App, name)
-		level, err := copyMounted(v.Host, dir)
+		level, err := copyMounted(m.appsDir(), v.Host, dir)
 		if err != nil {
 			plan.Warnings = append(plan.Warnings, consistency.Warning{Code: warnFile,
 				Message: fmt.Sprintf("%s is not in the backup: %s", strings.TrimSuffix(v.Container, ":ro"), err.Error())})
@@ -96,10 +97,44 @@ func (m *Manager) planFiles(run string, plan *consistency.Plan, files []consiste
 	}
 }
 
+func (m *Manager) appsDir() string {
+	if m.cfg.Control == nil {
+		return ""
+	}
+	return m.cfg.Control.AppsDir()
+}
+
+// openMounted opens the regular file at p. Below apps every directory on the way
+// may be one an app can write, so none is followed as a symlink: it would send
+// this root process to a file of the server. Elsewhere the operator chose the
+// path, and only the file itself is checked.
+func openMounted(apps, p string) (*os.File, error) {
+	p = filepath.Clean(p)
+	if apps != "" {
+		if apps = filepath.Clean(apps); within(p, apps) && p != apps {
+			rel, err := filepath.Rel(apps, p)
+			if err != nil {
+				return nil, err
+			}
+			return plainfile.OpenBelow(apps, rel)
+		}
+	}
+	f, err := plainfile.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, errors.Join(err, plainfile.ErrNotRegular)
+	}
+	return f, nil
+}
+
 // copyMounted copies the file at src into dir, which it makes, with its
 // owner, mode and time. The level says whether the file stayed the same
-// while it was read; one that never does is stored as it was read.
-func copyMounted(src, dir string) (string, error) {
+// while it was read; one that never does is stored as it was read. apps is
+// the apps directory, see openMounted.
+func copyMounted(apps, src, dir string) (string, error) {
 	// A run that continues after a deploy uses its directory again.
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
@@ -109,7 +144,7 @@ func copyMounted(src, dir string) (string, error) {
 	}
 	dst := filepath.Join(dir, filepath.Base(src))
 	for range 3 {
-		same, err := copyOnce(src, dst)
+		same, err := copyOnce(apps, src, dst)
 		if err != nil {
 			os.RemoveAll(dir)
 			return "", err
@@ -121,15 +156,8 @@ func copyMounted(src, dir string) (string, error) {
 	return consistency.Live, nil
 }
 
-func copyOnce(src, dst string) (same bool, err error) {
-	lst, err := os.Lstat(src)
-	if err != nil {
-		return false, err
-	}
-	if !lst.Mode().IsRegular() {
-		return false, errors.New("it is not a regular file")
-	}
-	in, err := os.Open(src)
+func copyOnce(apps, src, dst string) (same bool, err error) {
+	in, err := openMounted(apps, src)
 	if err != nil {
 		return false, err
 	}
@@ -137,9 +165,6 @@ func copyOnce(src, dst string) (same bool, err error) {
 	before, err := in.Stat()
 	if err != nil {
 		return false, err
-	}
-	if !os.SameFile(lst, before) {
-		return false, errors.New("it was replaced while it was opened")
 	}
 	if before.Size() > maxMountedFile {
 		return false, fmt.Errorf("it is larger than %d MiB; mount its directory instead", maxMountedFile>>20)

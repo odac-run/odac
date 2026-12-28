@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -101,12 +102,40 @@ func TestCopyMountedKeepsModeAndTime(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	os.Chtimes(src, at, at)
 	dir := filepath.Join(t.TempDir(), "x")
-	if level, err := copyMounted(src, dir); err != nil || level != consistency.Consistent {
+	if level, err := copyMounted("", src, dir); err != nil || level != consistency.Consistent {
 		t.Fatal(level, err)
 	}
 	st, err := os.Stat(filepath.Join(dir, "a.conf"))
 	if err != nil || st.Mode().Perm() != 0o604 || !st.ModTime().Equal(at) {
 		t.Fatalf("%v %v", st, err)
+	}
+}
+
+// An app can swap a directory on the way to its file, or the file itself, while
+// the backup runs. The copy must neither leave the app nor wait for a writer.
+func TestCopyMountedFollowsNoLink(t *testing.T) {
+	apps, outside := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(outside, "secret.json"), "secret", 0o600)
+	writeFile(t, filepath.Join(apps, "db", "real", "a.conf"), "a", 0o600)
+	os.Symlink(outside, filepath.Join(apps, "db", "config"))
+	os.Symlink(filepath.Join(outside, "secret.json"), filepath.Join(apps, "db", "link.conf"))
+	fifo := filepath.Join(apps, "db", "fifo.conf")
+	if err := exec.Command("mkfifo", fifo).Run(); err != nil {
+		t.Skip(err)
+	}
+	for _, c := range []struct{ apps, src string }{
+		{apps, filepath.Join(apps, "db", "config", "secret.json")},
+		{apps, filepath.Join(apps, "db", "link.conf")},
+		{"", filepath.Join(apps, "db", "link.conf")},
+		{apps, fifo},
+		{"", fifo},
+	} {
+		if _, err := copyMounted(c.apps, c.src, filepath.Join(t.TempDir(), "x")); err == nil {
+			t.Errorf("%s was copied", c.src)
+		}
+	}
+	if _, err := copyMounted(apps, filepath.Join(apps, "db", "real", "a.conf"), filepath.Join(t.TempDir(), "x")); err != nil {
+		t.Error(err)
 	}
 }
 
