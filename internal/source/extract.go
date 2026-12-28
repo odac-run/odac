@@ -65,6 +65,11 @@ const (
 	maxPathDepth = 100
 	// maxLinkTarget bounds a symlink's target, which a zip stores as content.
 	maxLinkTarget = 4096
+	// maxHeldNames bounds the memory one pass keeps in names. Entry counts do not:
+	// a path takes up to 4 KB and packs to almost nothing.
+	maxHeldNames = 64 << 20
+	// nameOverhead is what a held name costs besides its bytes, rounded up.
+	nameOverhead = 64
 	// maxEnvFiles bounds the names Result.EnvFiles reports.
 	maxEnvFiles = 20
 )
@@ -237,6 +242,19 @@ func (b *scanBudget) entry() error {
 	return nil
 }
 
+// nameBudget counts the names a pass keeps in memory, see maxHeldNames.
+type nameBudget struct{ held int }
+
+func (b *nameBudget) hold(names ...string) error {
+	for _, n := range names {
+		b.held += len(n) + nameOverhead
+	}
+	if b.held > maxHeldNames {
+		return refuse("its file names take too much memory")
+	}
+	return nil
+}
+
 // budgetReader fails once a tar stream unpacked past maxScanBytes, skipped
 // members included, since a gzip stream has to be unpacked to be skipped.
 type budgetReader struct {
@@ -394,6 +412,7 @@ func readError(ctx context.Context, err error) error {
 type plan struct {
 	root     string // "" when the archive's own root is the project's
 	packages map[string]bool
+	names    nameBudget
 
 	top      string // first path element shared by everything seen so far
 	mixed    bool   // more than one top-level name, or a file at the top
@@ -423,7 +442,12 @@ func (p *plan) see(e entry) error {
 		if p.packages == nil {
 			p.packages = map[string]bool{}
 		}
-		p.packages[path.Dir(e.name)] = true
+		if dir := path.Dir(e.name); !p.packages[dir] {
+			if err := p.names.hold(e.name); err != nil {
+				return err
+			}
+			p.packages[dir] = true
+		}
 	}
 	first, rest, nested := strings.Cut(e.name, "/")
 	if p.top == "" {
@@ -502,6 +526,7 @@ type writer struct {
 	res    Result
 	dirs   map[string]bool
 	links  []entry
+	names  nameBudget
 }
 
 func (w *writer) write(e entry) error {
@@ -546,6 +571,9 @@ func (w *writer) mkdir(name string) error {
 		return err
 	}
 	if err := w.count(); err != nil {
+		return err
+	}
+	if err := w.names.hold(name); err != nil {
 		return err
 	}
 	if err := w.root.Mkdir(filepath.FromSlash(name), 0o755); err != nil {
@@ -643,6 +671,9 @@ func (w *writer) queueLink(name string, e entry) error {
 	}
 	if path.IsAbs(target) || !filepath.IsLocal(filepath.FromSlash(path.Join(path.Dir(name), target))) {
 		return refuse("the link %s points outside the project", quote(name))
+	}
+	if err := w.names.hold(name, target); err != nil {
+		return err
 	}
 	w.links = append(w.links, entry{name: name, link: target})
 	return nil

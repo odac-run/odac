@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -284,6 +285,30 @@ func TestExtractBoundsTheZipIndex(t *testing.T) {
 	}
 	if _, err := r.ReadAt(make([]byte, 40), 40); !errors.Is(err, ErrArchive) {
 		t.Fatalf("err = %v, want a refusal past the bound", err)
+	}
+}
+
+// A million long names pack into a small archive, so what is kept of them is
+// bounded by its size and not only by the number of entries.
+func TestHeldNamesAreBounded(t *testing.T) {
+	long := strings.Repeat(strings.Repeat("d", 250)+"/", 15)
+	const most = maxHeldNames/3000 + 1
+
+	var pl plan
+	n, err := 0, error(nil)
+	for ; err == nil && n < most; n++ {
+		err = pl.see(entry{name: fmt.Sprintf("%s%d/package.json", long, n), kind: kindFile})
+	}
+	if !errors.Is(err, ErrArchive) {
+		t.Errorf("%d package directories were kept: %v", n, err)
+	}
+
+	w := &writer{ctx: context.Background(), plan: &plan{}, limits: DefaultLimits, dirs: map[string]bool{".": true}}
+	for n, err = 0, nil; err == nil && n < most; n++ {
+		err = w.queueLink(fmt.Sprintf("l%d", n), entry{link: long + "x"})
+	}
+	if !errors.Is(err, ErrArchive) {
+		t.Errorf("%d links were kept: %v", n, err)
 	}
 }
 
