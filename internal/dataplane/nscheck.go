@@ -218,7 +218,7 @@ func (d *DNS) zoneExists(domain string) bool {
 
 // refreshLocalIPs picks up addresses added to local network interfaces since
 // startup without making external HTTP requests.
-func (d *DNS) refreshLocalIPs() {
+func (d *DNS) refreshLocalIPs(ctx context.Context) {
 	if d.detect == nil {
 		return
 	}
@@ -245,7 +245,7 @@ func (d *DNS) refreshLocalIPs() {
 		return
 	}
 
-	d.detect.lookupPTRs(d.log, addV4, addV6)
+	d.detect.lookupPTRs(ctx, d.log, addV4, addV6)
 
 	changed := false
 	d.mu.Lock()
@@ -352,7 +352,7 @@ func (d *DNS) unknownCheckResult(domain string) api.Result {
 }
 
 func (d *DNS) runNSCheck(ctx context.Context, domain string) api.Result {
-	d.refreshLocalIPs()
+	d.refreshLocalIPs(ctx)
 
 	ips := ipConfig(d.IPInfo())
 	hosts, editable, exists := d.expectedNameserverHosts(domain, ips)
@@ -371,7 +371,9 @@ func (d *DNS) runNSCheck(ctx context.Context, domain string) api.Result {
 	}
 
 	foreign, anyOK := evaluateDelegation(domain, hosts, deleg, ips)
-	foreign = d.withoutRetired(domain, foreign)
+	if editable { // NS records at the apex retire nothing
+		foreign = d.withoutRetired(domain, foreign)
+	}
 	if anyOK && resolversServfail(ctx, ex, resolvers, domain) {
 		for i := range hosts {
 			if hosts[i].Status == nsStatusOK {
@@ -749,9 +751,10 @@ func resolveNSServers(ctx context.Context, ex dnsquery.Exchanger, resolvers []st
 
 // parseParentReply validates one reply from a parent zone nameserver. A reply
 // with RecursionAvailable set came from a recursive resolver (e.g. a network
-// intercepting port 53) and is rejected.
+// intercepting port 53) and is rejected, as is a truncated one, which may lack
+// nameservers or glue.
 func parseParentReply(domain string, in *dns.Msg) (parentDelegation, bool) {
-	if in.RecursionAvailable {
+	if in.RecursionAvailable || in.Truncated {
 		return parentDelegation{}, false
 	}
 	if in.Rcode != dns.RcodeSuccess && in.Rcode != dns.RcodeNameError {

@@ -871,3 +871,25 @@ func TestNSCheckWithoutATurn(t *testing.T) {
 		t.Errorf("cache = %v, background = %v, running = %v, want none", d.nsCache, d.bgLastCheck, d.nsInflight)
 	}
 }
+
+func TestParseParentReplyRefusesATruncatedOne(t *testing.T) {
+	m := new(dns.Msg)
+	m.Authoritative = true
+	if _, ok := parseParentReply("example.com", m); !ok {
+		t.Fatal("a complete reply was refused")
+	}
+	m.Truncated = true
+	if _, ok := parseParentReply("example.com", m); ok {
+		t.Fatal("a truncated reply was taken for the whole delegation")
+	}
+}
+
+func TestIsPublicOwnComparesAddressesNotText(t *testing.T) {
+	ips := ipConfig(nil, []IPEntry{pub("2001:0DB8:0::1", "")}, "")
+	if !isPublicOwn("2001:db8::1", ips) || !isPublicOwn("2001:db8:0:0::1", ips) {
+		t.Error("another spelling of the server's address was not recognised")
+	}
+	if isPublicOwn("2001:db8::2", ips) {
+		t.Error("a foreign address was taken for the server's")
+	}
+}

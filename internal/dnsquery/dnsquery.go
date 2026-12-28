@@ -70,9 +70,11 @@ func (n Net) Exchange(ctx context.Context, server string, m *dns.Msg) (*dns.Msg,
 		attempts = 1
 	}
 	var lastErr error
+	triedTCP := false
 	for range attempts {
 		in, _, err := (&dns.Client{Timeout: timeout}).ExchangeContext(ctx, m, server)
 		if err == nil && in.Truncated {
+			triedTCP = true
 			in, _, err = tcp.ExchangeContext(ctx, m, server)
 		}
 		if err == nil {
@@ -83,7 +85,7 @@ func (n Net) Exchange(ctx context.Context, server string, m *dns.Msg) (*dns.Msg,
 			break
 		}
 	}
-	if n.FallbackTCP && ctx.Err() == nil {
+	if n.FallbackTCP && !triedTCP && ctx.Err() == nil {
 		in, _, err := tcp.ExchangeContext(ctx, m, server)
 		if err == nil {
 			return in, nil

@@ -53,12 +53,13 @@ func publicEntries(set []dnsconfig.IPEntry) []dnsconfig.IPEntry {
 }
 
 func isPublicOwn(addr string, ips dnsconfig.IPConfig) bool {
+	addr = canonicalIP(addr)
 	set := ips.IPv4
 	if strings.Contains(addr, ":") {
 		set = ips.IPv6
 	}
 	for _, e := range set {
-		if e.Public && e.Address == addr {
+		if e.Public && canonicalIP(e.Address) == addr {
 			return true
 		}
 	}
