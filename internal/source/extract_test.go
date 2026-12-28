@@ -306,6 +306,16 @@ func TestExtractBoundsTheZipIndex(t *testing.T) {
 
 // A million long names pack into a small archive, so what is kept of them is
 // bounded by its size and not only by the number of entries.
+func TestExtractStopsWhenTheDiskFillsUp(t *testing.T) {
+	big := member{name: "a", body: strings.Repeat("x", 2*roomEvery)}
+	asked := 0
+	limits := DefaultLimits
+	limits.Room = func() bool { asked++; return asked < 2 }
+	if _, err := Extract(context.Background(), writeZip(t, big), t.TempDir(), limits); !errors.Is(err, ErrNoRoom) || asked != 2 {
+		t.Fatalf("err = %v after %d questions", err, asked)
+	}
+}
+
 func TestHeldNamesAreBounded(t *testing.T) {
 	long := strings.Repeat(strings.Repeat("d", 250)+"/", 15)
 	const most = maxHeldNames/3000 + 1

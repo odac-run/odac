@@ -36,6 +36,9 @@ const (
 // text after it is meant for the person who uploaded the file.
 var ErrArchive = errors.New("archive refused")
 
+// ErrNoRoom is Limits.Room ending an extraction.
+var ErrNoRoom = errors.New("not enough free disk space")
+
 func refuse(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrArchive}, args...)...)
 }
@@ -44,6 +47,9 @@ func refuse(format string, args ...any) error {
 type Limits struct {
 	Bytes   int64 // written to disk
 	Entries int   // files, directories and links created
+	// Room, when set, is asked every roomEvery bytes whether the disk can take
+	// more: what else writes to it meanwhile is not known up front.
+	Room func() bool
 }
 
 // DefaultLimits fits a large monorepo with its assets, and stops an archive
@@ -70,6 +76,10 @@ const (
 	maxHeldNames = 64 << 20
 	// nameOverhead is what a held name costs besides its bytes, rounded up.
 	nameOverhead = 64
+	// roomEvery is how much is written between two calls of Limits.Room, an
+	// entry counting as entryCost, about the block it takes on disk.
+	roomEvery = 16 << 20
+	entryCost = 4 << 10
 	// maxLinkHops is how many links one path may lead through, as on Linux, and
 	// maxLinkSteps bounds the path elements walked to check all of them.
 	maxLinkHops  = 40
@@ -531,6 +541,7 @@ type writer struct {
 	dirs   map[string]bool
 	links  []entry
 	names  nameBudget
+	spent  int64 // since Limits.Room was last asked
 }
 
 func (w *writer) write(e entry) error {
@@ -561,6 +572,18 @@ func (w *writer) write(e entry) error {
 func (w *writer) count() error {
 	if w.res.Entries++; w.res.Entries > w.limits.Entries {
 		return refuse("it holds more than %d files", w.limits.Entries)
+	}
+	return w.spend(entryCost)
+}
+
+// spend counts bytes that go to disk toward the next look at the free space.
+func (w *writer) spend(n int64) error {
+	if w.spent += n; w.limits.Room == nil || w.spent < roomEvery {
+		return nil
+	}
+	w.spent = 0
+	if !w.limits.Room() {
+		return ErrNoRoom
 	}
 	return nil
 }
@@ -641,6 +664,9 @@ func (w *writer) copy(dst io.Writer, src io.Reader) error {
 				return refuse("it unpacks to more than %d MB, the most this server accepts now", w.limits.Bytes>>20)
 			}
 			if _, err := dst.Write(buf[:n]); err != nil {
+				return err
+			}
+			if err := w.spend(int64(n)); err != nil {
 				return err
 			}
 		}

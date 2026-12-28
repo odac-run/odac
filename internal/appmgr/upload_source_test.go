@@ -213,6 +213,36 @@ func TestFetchSourceFailuresLeaveNothing(t *testing.T) {
 	}
 }
 
+// Downloads at once must not each count on the same free bytes.
+func TestFetchSourceSharesTheDisk(t *testing.T) {
+	fx := newUploadFixture(t, nil)
+	files := map[string]string{"index.html": "x"}
+	size := uint64(len(zipOf(t, files)))
+	fx.m.diskFree = func(string) (uint64, uint64, bool) { return diskReserve + size*3/2, 1 << 40, true }
+	fx.src.block = make(chan struct{})
+	first := make(chan *api.Result)
+	go func() { first <- fx.fetch(t, "up1", files) }()
+	for {
+		fx.src.mu.Lock()
+		started := fx.src.calls == 1
+		fx.src.mu.Unlock()
+		if started {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if r := fx.fetch(t, "up2", files); r.Status || code(r) != SourceDisk {
+		t.Errorf("a second download took the same space: %+v", r)
+	}
+	close(fx.src.block)
+	if r := <-first; !r.Status {
+		t.Errorf("first: %v", r.Message)
+	}
+	if r := fx.fetch(t, "up2", files); !r.Status {
+		t.Errorf("the space was not given back: %v", r.Message)
+	}
+}
+
 func TestFetchSourceRefusesTheSameUploadTwiceAtOnce(t *testing.T) {
 	fx := newUploadFixture(t, nil)
 	fx.src.block = make(chan struct{})

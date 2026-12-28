@@ -30,7 +30,6 @@ import (
 	"odac/internal/api"
 	"odac/internal/applog"
 	"odac/internal/backup/plainfile"
-	"odac/internal/diskspace"
 	"odac/internal/docker"
 	"odac/internal/report"
 	"odac/internal/source"
@@ -249,6 +248,39 @@ func fetchFailure(err error) *api.Result {
 	return sourceFailure(SourceDisk, __("The server could not store the upload: %s", err.Error()))
 }
 
+// diskRoom is what may still be written to the disk holding dir: the free space
+// less diskReserve and what running downloads were promised. ok is false when
+// the disk cannot be measured.
+func (m *Manager) diskRoom(dir string) (room uint64, ok bool) {
+	m.diskMu.Lock()
+	defer m.diskMu.Unlock()
+	return m.diskRoomLocked(dir)
+}
+
+func (m *Manager) diskRoomLocked(dir string) (room uint64, ok bool) {
+	free, _, ok := m.diskFree(dir)
+	if taken := m.fetchBytes + diskReserve; ok && free > taken {
+		return free - taken, true
+	}
+	return 0, ok
+}
+
+// reserveFetch promises a download its space, so that several at once cannot
+// each take the same free bytes. release gives it back.
+func (m *Manager) reserveFetch(dir string, size uint64) (release func(), err error) {
+	m.diskMu.Lock()
+	defer m.diskMu.Unlock()
+	if room, ok := m.diskRoomLocked(dir); ok && room < size {
+		return nil, errNoSpace
+	}
+	m.fetchBytes += size
+	return func() {
+		m.diskMu.Lock()
+		m.fetchBytes -= size
+		m.diskMu.Unlock()
+	}, nil
+}
+
 // stageSource downloads, checks and describes one upload.
 func (m *Manager) stageSource(ctx context.Context, p SourceFetchPayload) (stagedSource, error) {
 	var out stagedSource
@@ -260,11 +292,13 @@ func (m *Manager) stageSource(ctx context.Context, p SourceFetchPayload) (staged
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return out, err
 	}
-	if free, _, ok := diskspace.Of(dir); ok && free < uint64(p.Size)+diskReserve {
-		return out, errNoSpace
+	release, err := m.reserveFetch(dir, uint64(p.Size))
+	if err != nil {
+		return out, err
 	}
 	archive := filepath.Join(dir, stagedFile)
 	sum, err := m.deps.Sources.Fetch(ctx, p.ID, p.Token, p.Size, archive)
+	release() // what arrived is on the disk now
 	if err != nil {
 		return out, err
 	}
@@ -320,18 +354,16 @@ func (m *Manager) unpack(ctx context.Context, archive string) (string, source.Re
 		return tree, source.Result{}, err
 	}
 	limits := source.DefaultLimits
-	clamped := false
-	if free, _, ok := diskspace.Of(tree); ok {
-		if free <= diskReserve {
-			return tree, source.Result{}, errNoSpace
-		}
-		if room := int64(min(free-diskReserve, uint64(limits.Bytes))); room < limits.Bytes {
-			limits.Bytes, clamped = room, true
-		}
+	limits.Room = func() bool {
+		room, ok := m.diskRoom(tree)
+		return !ok || room > 0
+	}
+	if !limits.Room() {
+		return tree, source.Result{}, errNoSpace
 	}
 	res, err := source.Extract(ctx, archive, tree, limits)
-	if err != nil && clamped && res.Bytes > limits.Bytes {
-		err = errNoSpace // the disk set the limit, not the archive
+	if errors.Is(err, source.ErrNoRoom) {
+		err = errNoSpace
 	}
 	return tree, res, err
 }
@@ -452,6 +484,9 @@ func (m *Manager) redeployUploadSource(name string, app map[string]any, payload 
 	if err != nil {
 		m.log.Error("The kept archive of %s cannot be built: %s", name, err.Error())
 		m.dropTree(filepath.Dir(archive))
+		if storageFailure(err) == report.InstallDiskSpace {
+			return nil, sourceFailure(SourceDisk, __("There is not enough free disk space on the server for this deploy."))
+		}
 		return missing()
 	}
 	src := m.archiveSource(name, archive, running)
@@ -615,6 +650,10 @@ func (m *Manager) takeArchive(name string, running map[string]any) (string, erro
 		return archive, err
 	}
 	size, _ := jsNumber(running["size"])
+	if room, ok := m.diskRoom(filepath.Dir(archive)); ok && room < uint64(size) {
+		out.Close()
+		return archive, errNoSpace
+	}
 	hash := sha256.New()
 	// One byte more than recorded is already another file.
 	_, err = io.Copy(io.MultiWriter(out, hash), io.LimitReader(in, int64(size)+1))

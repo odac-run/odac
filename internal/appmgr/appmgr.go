@@ -31,6 +31,7 @@ import (
 	"odac/internal/api"
 	"odac/internal/applog"
 	"odac/internal/config"
+	"odac/internal/diskspace"
 	"odac/internal/docker"
 	"odac/internal/lang"
 	"odac/internal/logx"
@@ -204,6 +205,11 @@ type Manager struct {
 	fetches      int             // downloads running
 	sourcesSwept time.Time       // last SweepSources started by the pulse
 
+	// diskMu is apart from mu because measuring a disk can stall.
+	diskMu     sync.Mutex
+	fetchBytes uint64 // disk space running downloads may still take
+	diskFree   func(path string) (free, total uint64, ok bool)
+
 	// Runtime backfill: apps tried this process, failures included, and the
 	// queue its single worker drains.
 	runtimeTried    map[float64]bool
@@ -277,6 +283,7 @@ func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
 		loggers:    map[string]*applog.Logger{},
 
 		uploadsHeld: map[string]bool{},
+		diskFree:    diskspace.Of,
 
 		runtimeTried: map[float64]bool{},
 
