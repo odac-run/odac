@@ -47,22 +47,15 @@ func (m *Manager) listeningPorts(id any, containerName string) []int {
 	if listening := m.deps.Docker.GetListeningPorts(containerName); len(listening) > 0 {
 		return listening
 	}
-	// On the host's loopback an open port may be another program's.
-	if m.hostNetworked(id) {
-		return nil
-	}
-	ip := m.containerAddr(id, containerName)
-	if ip == "" {
-		return nil
-	}
-
 	var candidates []int
 	var image string
+	bridge := false
 	m.cfg.View(func() {
 		app := m.getLocked(id)
 		if app == nil {
 			return
 		}
+		bridge = !netmode.IsHost(app["networkMode"])
 		image, _ = app["image"].(string)
 		portList, _ := app["ports"].([]any)
 		if primary := ports.Primary(portList); primary != nil {
@@ -71,6 +64,16 @@ func (m *Manager) listeningPorts(id any, containerName string) []int {
 			}
 		}
 	})
+	// On the host's loopback an open port may be another program's. The address
+	// is the container's own, never containerAddr's: that reads the mode again,
+	// and a switch to host mode in between would make it the loopback.
+	if !bridge {
+		return nil
+	}
+	ip, _ := m.deps.Docker.GetIP(containerName)
+	if ip == "" {
+		return nil
+	}
 	if image != "" {
 		for _, p := range m.deps.Docker.GetImageExposedPorts(image) {
 			if !containsInt(candidates, p) {

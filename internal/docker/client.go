@@ -1179,7 +1179,9 @@ func (c *Client) GetImageExposedPorts(imageName string) []int {
 	if !c.available {
 		return nil
 	}
-	data, _, err := c.api.ImageInspectWithRaw(context.Background(), imageName)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	data, _, err := c.api.ImageInspectWithRaw(ctx, imageName)
 	if err != nil {
 		if !client.IsErrNotFound(err) {
 			c.log.Error("Failed to inspect image %s: %s", imageName, err.Error())
