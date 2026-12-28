@@ -26,24 +26,32 @@ type part struct {
 	key  string // placeholder name; "" for literal text
 }
 
+// maxPlaceholder bounds a placeholder with its opening braces and spaces.
+const maxPlaceholder = 64
+
 // Parse splits src at {{domain}}, {{message}}, {{request_id}}, {{status}} and
 // {{title}}, with optional spaces inside the braces. Any other braces stay as they are, so inline CSS
-// and scripts need no escaping.
+// and scripts need no escaping. It is linear in src, which can be 256 KB of braces.
 func Parse(src string) *Template {
 	t := &Template{}
-	literal, from := 0, 0
+	literal, from, end := 0, 0, 0
 	for {
 		open := strings.Index(src[from:], "{{")
 		if open < 0 {
 			break
 		}
 		open += from
-		end := strings.Index(src[open:], "}}")
-		if end < 0 {
-			break
+		if end < open+2 { // else the last one found is still the next
+			next := strings.Index(src[open+2:], "}}")
+			if next < 0 {
+				break
+			}
+			end = open + 2 + next
 		}
-		end += open
-		key := strings.TrimSpace(src[open+2 : end])
+		key := ""
+		if end-open <= maxPlaceholder {
+			key = strings.TrimSpace(src[open+2 : end])
+		}
 		switch key {
 		case "domain", "message", "request_id", "status", "title":
 		default:

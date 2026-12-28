@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckRefusesWhatCannotBeAPage(t *testing.T) {
@@ -44,6 +45,24 @@ func TestReadFileTakesOnlyAUsableRegularFile(t *testing.T) {
 	for _, p := range []string{dir, filepath.Join(dir, "missing")} {
 		if _, err := ReadFile(p); err == nil {
 			t.Errorf("%s was read", p)
+		}
+	}
+}
+
+func TestParseIsLinearInBraces(t *testing.T) {
+	for name, src := range map[string]string{
+		"far end":  strings.Repeat("{{", MaxPageBytes/2-8) + "}}{{title}}",
+		"spaces":   strings.Repeat("{", MaxPageBytes/2) + strings.Repeat(" ", MaxPageBytes/2-16) + "}}{{title}}",
+		"no end":   strings.Repeat("{{", MaxPageBytes/2),
+		"adjacent": "{{{title}}} {{}} {{{{title}}}} {{x}}",
+	} {
+		start := time.Now()
+		got := Parse(src).Render(Values{Title: "{{title}}"})
+		if got != src {
+			t.Errorf("%s: the text changed", name)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("%s: %v", name, took)
 		}
 	}
 }
