@@ -19,7 +19,7 @@ import (
 type fakeDNSNet struct {
 	mu      sync.Mutex
 	queries int
-	// handlers keyed by server address (e.g. "r1", "203.0.113.53:53")
+	// handlers keyed by server address (e.g. "r1", "192.5.6.53:53")
 	handlers map[string]func(ctx context.Context, r *dns.Msg) (*dns.Msg, error)
 }
 
@@ -157,7 +157,7 @@ func TestNSCheckRefusals(t *testing.T) {
 }
 
 func TestNSCheckStatuses(t *testing.T) {
-	const parentIP = "198.51.100.53"
+	const parentIP = "192.5.6.53"
 	const parentServer = parentIP + ":53"
 
 	t.Run("ok with auto IP on second own public address", func(t *testing.T) {
@@ -382,7 +382,7 @@ func TestNSCheckStatuses(t *testing.T) {
 }
 
 func TestNSCheckReconcileRetiredAndMissingAuto(t *testing.T) {
-	const parentIP = "198.51.100.53"
+	const parentIP = "192.5.6.53"
 	const parentServer = parentIP + ":53"
 
 	fnet := newFakeDNSNet()
@@ -472,7 +472,7 @@ func TestNSCheckReconcileRetiredAndMissingAuto(t *testing.T) {
 }
 
 func TestNSCheckCacheAndSingleflight(t *testing.T) {
-	const parentIP = "198.51.100.53"
+	const parentIP = "192.5.6.53"
 	const parentServer = parentIP + ":53"
 
 	fnet := newFakeDNSNet()
@@ -528,7 +528,7 @@ func TestNSCheckCacheAndSingleflight(t *testing.T) {
 }
 
 func TestNSCheckBackgroundStaggered(t *testing.T) {
-	const parentIP = "198.51.100.53"
+	const parentIP = "192.5.6.53"
 	const parentServer = parentIP + ":53"
 
 	fnet := newFakeDNSNet()
@@ -648,7 +648,7 @@ func waitFor(t *testing.T, cond func() bool) {
 }
 
 func TestNSCheckMultiLabelParentWalk(t *testing.T) {
-	const parentIP = "198.51.100.54"
+	const parentIP = "192.5.6.54"
 	const parentServer = parentIP + ":53"
 
 	fnet := newFakeDNSNet()
@@ -669,5 +669,36 @@ func TestNSCheckMultiLabelParentWalk(t *testing.T) {
 	st := hostStatuses(t, data)
 	if st["ns1.app.example.co.uk"]["status"] != nsStatusOK || st["ns2.app.example.co.uk"]["status"] != nsStatusOK {
 		t.Fatalf("statuses = %v, want ok", st)
+	}
+}
+
+// The owner of the parent zone picks its nameservers' addresses. One inside the
+// network must never be asked, least of all this server's own odac-dns.
+func TestNSCheckAsksOnlyPublicParents(t *testing.T) {
+	for _, parentIP := range []string{"127.0.0.1", "10.0.0.53", "169.254.169.254", "::1", "fd00::53", "::ffff:127.0.0.1"} {
+		t.Run(parentIP, func(t *testing.T) {
+			fnet := newFakeDNSNet()
+			setupResolvers(fnet, "attacker.example", "ns1.attacker.example", parentIP, "app.attacker.example", dns.RcodeSuccess)
+			asked := false
+			parent := func(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
+				asked = true
+				m := new(dns.Msg)
+				m.SetReply(q)
+				m.Authoritative = true
+				return m, nil
+			}
+			fnet.handlers[net.JoinHostPort(parentIP, "53")] = parent
+			fnet.handlers["127.0.0.1:53"] = parent
+
+			d := newCheckDNS(t, []IPEntry{pub("203.0.113.1", "")}, nil, fnet)
+			d.Record(map[string]any{"name": "app.attacker.example", "type": "A", "value": "203.0.113.1"})
+			st := hostStatuses(t, d.CheckNameservers("app.attacker.example").Data.(map[string]any))
+			if asked {
+				t.Fatal("a private address was asked")
+			}
+			if got := st["ns1.app.attacker.example"]["status"]; got != nsStatusUnknown {
+				t.Fatalf("status = %v, want unknown", got)
+			}
+		})
 	}
 }

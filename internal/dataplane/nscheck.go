@@ -14,6 +14,7 @@ import (
 	"odac/internal/api"
 	dnsconfig "odac/internal/dns/config"
 	"odac/internal/dnsquery"
+	"odac/internal/netutil"
 )
 
 // Nameserver delegation status values returned by CheckNameservers.
@@ -652,7 +653,10 @@ func findParentNS(ctx context.Context, ex dnsquery.Exchanger, resolvers []string
 }
 
 // resolveNSServers turns parent NS hostnames into up to maxParentNSQueries
-// host:53 addresses, preferring IPv4 and falling back to IPv6.
+// host:53 addresses, preferring IPv4 and falling back to IPv6. Whoever owns the
+// parent zone picks these addresses, so only public ones are asked: a private
+// one would aim the queries at the internal network, and loopback at odac-dns,
+// whose own answer would pass for the parent's.
 func resolveNSServers(ctx context.Context, ex dnsquery.Exchanger, resolvers []string, names []string) []string {
 	var v4, v6 []string
 	seen := map[string]bool{}
@@ -661,7 +665,7 @@ func resolveNSServers(ctx context.Context, ex dnsquery.Exchanger, resolvers []st
 		if rrs, ok := dnsquery.First(ctx, ex, resolvers, name, dns.TypeA); ok {
 			for _, rr := range rrs {
 				if a, ok := rr.(*dns.A); ok {
-					if addr, ok := netip.AddrFromSlice(a.A.To4()); ok {
+					if addr, ok := netip.AddrFromSlice(a.A.To4()); ok && netutil.IsPublicAddr(addr) {
 						hp := netip.AddrPortFrom(addr, 53).String()
 						if !seen[hp] {
 							seen[hp] = true
@@ -677,7 +681,7 @@ func resolveNSServers(ctx context.Context, ex dnsquery.Exchanger, resolvers []st
 		if rrs, ok := dnsquery.First(ctx, ex, resolvers, name, dns.TypeAAAA); ok {
 			for _, rr := range rrs {
 				if aaaa, ok := rr.(*dns.AAAA); ok {
-					if addr, ok := netip.AddrFromSlice(aaaa.AAAA.To16()); ok {
+					if addr, ok := netip.AddrFromSlice(aaaa.AAAA.To16()); ok && netutil.IsPublicAddr(addr.Unmap()) {
 						hp := netip.AddrPortFrom(addr.Unmap(), 53).String()
 						if !seen[hp] {
 							seen[hp] = true
