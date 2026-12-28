@@ -307,6 +307,20 @@ func TestKnownProofKeepsTheBackoff(t *testing.T) {
 	}
 }
 
+// DNS-01 is a wildcard's only route, so once it is proven the backoff needs no
+// more probes, each of which writes a record.
+func TestAProvenWildcardIsNotProbedAgain(t *testing.T) {
+	fx := newLimitFixture(t, vUnknown, vYes)
+	fx.setDomains(map[string]any{"*.example.com": certRecord(nowMs()-1000, "", "")})
+	fx.advance(30*time.Minute, fx.scanTick) // orders at 0m and 10m, then a long wait
+	if len(fx.orders) != 2 {
+		t.Fatalf("orders = %d", len(fx.orders))
+	}
+	if n := fx.reach.zoneCalls; n != 2 {
+		t.Fatalf("probes = %d, want one per order", n)
+	}
+}
+
 // A proof just after two failed orders waits for the hour to pass.
 func TestProofWaitsForTheHourlyLimit(t *testing.T) {
 	fx := newLimitFixture(t, vUnknown, vNo)

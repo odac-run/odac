@@ -266,6 +266,9 @@ func TestPreflightHTTP(t *testing.T) {
 		{"private address", func(_ *testing.T, fx *preflightFixture) {
 			fx.net.records[name+" A"] = []string{"10.0.0.7"}
 		}, reachNo, "private address 10.0.0.7"},
+		{"several private addresses", func(_ *testing.T, fx *preflightFixture) {
+			fx.net.records[name+" A"] = []string{"10.0.0.9", "10.0.0.7", "10.0.0.8"}
+		}, reachNo, "private address 10.0.0.7"},
 		{"parking page", func(t *testing.T, fx *preflightFixture) {
 			fx.net.records[name+" A"] = []string{strangerIP}
 			fx.net.serve(t, strangerIP+":80", status(200))
@@ -290,6 +293,34 @@ func TestPreflightHTTP(t *testing.T) {
 			wantReach(t, fx.http(name), c.want, c.reason)
 			if len(fx.proxy.setCalls) != 1 || len(fx.proxy.delCalls) != 1 || fx.proxy.setCalls[0][0] != fx.proxy.delCalls[0] {
 				t.Fatalf("token not cleaned up: set %v, deleted %v", fx.proxy.setCalls, fx.proxy.delCalls)
+			}
+		})
+	}
+}
+
+// The address that could not be tried may be a redirect's, not the first one.
+func TestPreflightRedirectWithoutAnIPv6Route(t *testing.T) {
+	const name, other = "example.com", "www.example.com"
+	for _, c := range []struct {
+		label   string
+		v4      []string
+		noRoute bool
+		reason  string
+	}{
+		{"only IPv6", nil, true, cdnIPv6},
+		{"a silent IPv4 too", []string{strangerIP}, false, strangerIP},
+	} {
+		t.Run(c.label, func(t *testing.T) {
+			fx := newPreflightFixture(t)
+			fx.net.records[name+" A"] = []string{cdnIP}
+			fx.net.records[other+" A"] = c.v4
+			fx.net.records[other+" AAAA"] = []string{cdnIPv6}
+			fx.net.noIPv6 = true
+			fx.net.serve(t, cdnIP+":80", redirect("http://"+other))
+			v := fx.http(name)
+			wantReach(t, v, reachUnknown, "no answer from "+c.reason)
+			if v.noRoute != c.noRoute {
+				t.Fatalf("noRoute = %v, want %v", v.noRoute, c.noRoute)
 			}
 		})
 	}

@@ -577,7 +577,7 @@ func (s *SSL) run(domain string, why trigger) {
 		}
 		// No request shortens the backoff further, so a preflight would spend
 		// queries on an order that cannot follow.
-		if waiting = st.interval.After(now); waiting && (fresh || s.preflight == nil || st.proven&provenHTTP != 0 || st.nextProbe.After(now)) {
+		if waiting = st.interval.After(now); waiting && (fresh || s.preflight == nil || st.proven&(provenHTTP|provenOnly) != 0 || st.nextProbe.After(now)) {
 			until = later(until, st.interval)
 		}
 		if fresh && !until.After(now) {

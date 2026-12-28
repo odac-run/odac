@@ -71,6 +71,9 @@ type proof uint8
 const (
 	provenHTTP proof = 1 << iota
 	provenDNS
+	// provenOnly marks the only route there is: HTTP-01 cannot validate a
+	// wildcard, so once DNS-01 works no later preflight has news.
+	provenOnly
 )
 
 // orderPlan is the preflight's decision about one order.
@@ -187,6 +190,9 @@ func decide(names []string, web, zone findings) orderPlan {
 		plan.proven = provenHTTP
 	case dns.reach == reachYes:
 		plan.proven = provenDNS
+		if web == nil {
+			plan.proven |= provenOnly
+		}
 	}
 	if len(plan.types) == 0 {
 		plan.held = "DNS-01: " + dns.reason
@@ -439,7 +445,7 @@ func (p *preflight) fetch(ctx context.Context, name string, addr netip.Addr, tok
 	ctx, cancel := context.WithTimeout(ctx, preflightHTTPTimeout)
 	defer cancel()
 
-	// The connection behind the last answer. Requests of one fetch run in turn,
+	// The address of the last connection, or of the one that failed. Requests of one fetch run in turn,
 	// but the transport dials on its own goroutine.
 	var mu sync.Mutex
 	last := addr
@@ -458,16 +464,21 @@ func (p *preflight) fetch(ctx context.Context, name string, addr netip.Addr, tok
 					return nil, fmt.Errorf("no public address for %s", host)
 				}
 			}
+			var failure error
 			for _, target := range targets {
-				var conn net.Conn
-				if conn, err = p.dial(ctx, network, net.JoinHostPort(target.String(), port)); err == nil {
+				conn, err := p.dial(ctx, network, net.JoinHostPort(target.String(), port))
+				// An address without a route says less than one that stays silent.
+				if err == nil || failure == nil || !noIPv6Route(target, err) {
 					mu.Lock()
 					last = target
 					mu.Unlock()
+					failure = err
+				}
+				if err == nil {
 					return conn, nil
 				}
 			}
-			return nil, err
+			return nil, failure
 		},
 	}
 	defer transport.CloseIdleConnections()
@@ -498,7 +509,7 @@ func (p *preflight) fetch(ctx context.Context, name string, addr netip.Addr, tok
 		return wrongAnswer(from, own, "it redirects where the validator does not follow")
 	}
 	if err != nil {
-		noRoute := noIPv6Route(addr, err)
+		noRoute := noIPv6Route(from, err)
 		return verdict{
 			reach:     reachUnknown,
 			reason:    "no answer from " + from.String(),
@@ -603,7 +614,8 @@ func (p *preflight) publicAddrs(ctx context.Context, name string, own map[netip.
 
 	var public []netip.Addr
 	seen := map[netip.Addr]bool{}
-	private, internal := "", false
+	var private netip.Addr // the lowest one, as DNS rotates its answers
+	internal := false
 	for _, set := range [][]dnsquery.Answer{v4, v6} {
 		for _, l := range set {
 			for _, rr := range l.RRs {
@@ -624,8 +636,8 @@ func (p *preflight) publicAddrs(ctx context.Context, name string, own map[netip.
 					public = append(public, addr)
 				case own[addr]:
 					internal = true
-				default:
-					private = addr.String()
+				case !private.IsValid() || addr.Less(private):
+					private = addr
 				}
 			}
 		}
@@ -653,8 +665,8 @@ func (p *preflight) publicAddrs(ctx context.Context, name string, own map[netip.
 	switch {
 	case negative < p.quorum():
 		return nil, verdict{reach: reachUnknown, reason: "public DNS could not be asked"}
-	case private != "":
-		return nil, verdict{reach: reachNo, reason: "its DNS record points to the private address " + private}
+	case private.IsValid():
+		return nil, verdict{reach: reachNo, reason: "its DNS record points to the private address " + private.String()}
 	case servfail == negative:
 		return nil, verdict{reach: reachNo, reason: "its nameservers do not answer"}
 	}
