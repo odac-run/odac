@@ -803,3 +803,71 @@ func TestNSCheckWithoutAKnownIPv4(t *testing.T) {
 		})
 	}
 }
+
+// A zone changed while its check is on the network: the result describes the
+// setting from before, so it changes nothing, is not cached, and nobody joins it.
+func TestNSCheckOvertakenByAChange(t *testing.T) {
+	const parentIP = "192.5.6.53"
+	fnet := newFakeDNSNet()
+	setupResolvers(fnet, "com", "a.gtld.example", parentIP, "example.com", dns.RcodeSuccess)
+	entered, release := make(chan struct{}, 4), make(chan struct{})
+	var calls atomic.Int32
+	fnet.handlers[parentIP+":53"] = func(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
+		first := calls.Add(1) == 1
+		entered <- struct{}{}
+		if first {
+			<-release
+		}
+		m := new(dns.Msg)
+		m.SetReply(q)
+		m.Ns = []dns.RR{rrNS("example.com", "ns1.example.com"), rrNS("example.com", "ns2.example.com")}
+		m.Extra = []dns.RR{rrA("ns1.example.com", "203.0.113.1"), rrA("ns2.example.com", "203.0.113.1")}
+		return m, nil
+	}
+	d := newCheckDNS(t, []IPEntry{pub("203.0.113.1", "")}, nil, fnet)
+	d.Record(map[string]any{"name": "example.com", "type": "A", "value": "203.0.113.1"})
+	set := func(a, b string) {
+		t.Helper()
+		if res := d.SetNameservers("example.com", []any{
+			map[string]any{"label": a, "ip": ""}, map[string]any{"label": b, "ip": ""},
+		}); !res.Status {
+			t.Fatalf("SetNameservers: %v", res)
+		}
+	}
+	set("old1", "old2")
+	set("ns1", "ns2") // retires old1 and old2, which the parent no longer lists
+
+	done := make(chan struct{})
+	go func() { defer close(done); d.CheckNameservers("example.com") }()
+	<-entered
+	set("dns1", "dns2")
+	close(release)
+	<-done
+
+	if got := len(storedNS(t, d, "example.com").Retired); got != 4 {
+		t.Errorf("retired names = %d, want 4: the overtaken check removed some", got)
+	}
+	st := hostStatuses(t, d.CheckNameservers("example.com").Data.(map[string]any))
+	if st["dns1.example.com"]["status"] != nsStatusMissing {
+		t.Errorf("hosts = %v, want the new names, checked again", st)
+	}
+}
+
+// A check that never had its turn proved nothing, so it is neither cached nor
+// counted as the zone's background check.
+func TestNSCheckWithoutATurn(t *testing.T) {
+	d := newCheckDNS(t, []IPEntry{pub("203.0.113.1", "")}, nil, newFakeDNSNet())
+	d.Record(map[string]any{"name": "example.com", "type": "A", "value": "203.0.113.1"})
+	d.nsTimeout = 20 * time.Millisecond
+	d.nsCheckSem <- struct{}{}
+
+	st := hostStatuses(t, d.CheckNameservers("example.com").Data.(map[string]any))
+	if got := st["ns1.example.com"]["status"]; got != nsStatusUnknown {
+		t.Fatalf("status = %v, want unknown", got)
+	}
+	d.nsMu.Lock()
+	defer d.nsMu.Unlock()
+	if len(d.nsCache) != 0 || len(d.bgLastCheck) != 0 || len(d.nsInflight) != 0 {
+		t.Errorf("cache = %v, background = %v, running = %v, want none", d.nsCache, d.bgLastCheck, d.nsInflight)
+	}
+}

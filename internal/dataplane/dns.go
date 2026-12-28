@@ -58,6 +58,7 @@ type DNS struct {
 
 	nsMu        sync.Mutex
 	nsCache     map[string]nsCheckCacheEntry
+	nsCacheGen  uint64 // counts invalidations, so a check knows it was overtaken
 	nsInflight  map[string]*nsCheckCall
 	bgLastCheck map[string]time.Time
 	bgNextAt    time.Time

@@ -112,11 +112,32 @@ func (d *DNS) bgCheckStagger() time.Duration {
 	return defaultBGCheckGap
 }
 
-// invalidateNSCheckCache drops cached delegation results after a zone change.
+// invalidateNSCheckCache drops cached delegation results after a zone change. A
+// check still running saw the zone before it, so nobody may join it any more and
+// its result is not kept.
 func (d *DNS) invalidateNSCheckCache() {
 	d.nsMu.Lock()
+	d.nsCacheGen++
 	clear(d.nsCache)
+	clear(d.nsInflight)
 	d.nsMu.Unlock()
+}
+
+// keepNSCheckLocked caches a check's result, unless a zone changed since the
+// check started at gen. d.nsMu must be held.
+func (d *DNS) keepNSCheckLocked(domain string, res api.Result, gen uint64) {
+	if gen != d.nsCacheGen {
+		return
+	}
+	now := d.now()
+	if d.nsCache == nil {
+		d.nsCache = map[string]nsCheckCacheEntry{}
+	}
+	d.nsCache[domain] = nsCheckCacheEntry{res: res, expiresAt: now.Add(d.checkCacheTTL())}
+	if d.bgLastCheck == nil {
+		d.bgLastCheck = map[string]time.Time{}
+	}
+	d.bgLastCheck[domain] = now
 }
 
 // CheckNameservers checks a zone's delegation at its parent zone and whether
@@ -150,25 +171,20 @@ func (d *DNS) CheckNameservers(domainArg any) api.Result {
 		d.nsInflight = map[string]*nsCheckCall{}
 	}
 	d.nsInflight[domain] = call
+	gen := d.nsCacheGen
 	d.nsMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), d.checkTimeout())
 	defer cancel()
 
-	res := d.runSerializedNSCheck(ctx, domain)
+	res, ran := d.runSerializedNSCheck(ctx, domain)
 
 	d.nsMu.Lock()
-	delete(d.nsInflight, domain)
-	if res.Status {
-		if d.nsCache == nil {
-			d.nsCache = map[string]nsCheckCacheEntry{}
-		}
-		now := d.now()
-		d.nsCache[domain] = nsCheckCacheEntry{res: res, expiresAt: now.Add(d.checkCacheTTL())}
-		if d.bgLastCheck == nil {
-			d.bgLastCheck = map[string]time.Time{}
-		}
-		d.bgLastCheck[domain] = now
+	if d.nsInflight[domain] == call {
+		delete(d.nsInflight, domain)
+	}
+	if ran && res.Status {
+		d.keepNSCheckLocked(domain, res, gen)
 	}
 	call.res = res
 	d.nsMu.Unlock()
@@ -177,17 +193,18 @@ func (d *DNS) CheckNameservers(domainArg any) api.Result {
 }
 
 // runSerializedNSCheck ensures at most one delegation check hits the network at
-// a time while still honoring ctx's deadline if another check is in flight.
-func (d *DNS) runSerializedNSCheck(ctx context.Context, domain string) api.Result {
+// a time while still honoring ctx's deadline if another check is in flight. ran
+// is false when the deadline passed before this one had its turn.
+func (d *DNS) runSerializedNSCheck(ctx context.Context, domain string) (res api.Result, ran bool) {
 	if d.nsCheckSem != nil {
 		select {
 		case d.nsCheckSem <- struct{}{}:
 			defer func() { <-d.nsCheckSem }()
 		case <-ctx.Done():
-			return d.unknownCheckResult(domain)
+			return d.unknownCheckResult(domain), false
 		}
 	}
-	return d.runNSCheck(ctx, domain)
+	return d.runNSCheck(ctx, domain), true
 }
 
 func (d *DNS) zoneExists(domain string) bool {
@@ -257,42 +274,52 @@ func (d *DNS) refreshLocalIPs() {
 func (d *DNS) expectedNameserverHosts(domain string, ips dnsconfig.IPConfig) (hosts []nsHostCheck, editable bool, exists bool) {
 	d.cfg.View(func() {
 		zones, _ := d.cfg.Get("dns").(map[string]any)
-		zone, _ := zones[domain].(map[string]any)
-		if zone == nil {
-			return
-		}
-		exists = true
-		own := recordsNamed(zone, domain, "NS")
-		if len(own) > 0 {
-			editable = false
-			for _, r := range own {
-				name := strings.ToLower(strings.TrimSuffix(str(r["value"]), "."))
-				ip := ""
-				if at := recordsNamed(zone, name, "A", "AAAA"); len(at) > 0 {
-					ip = resolveRecordAddress(str(at[0]["value"]), str(at[0]["type"]), name, ips)
-				}
-				hosts = append(hosts, nsHostCheck{Name: name, IP: ip, Source: "record"})
-			}
-			return
-		}
-		editable = true
-		ns, _ := zoneNameservers(domain, zone, ips)
-		for _, h := range ns.Hosts {
-			name := h.Label + "." + domain
-			ip := h.IP
-			source := "manual"
-			if ip == "" {
-				ip = h.Auto
-				source = "auto"
-			}
-			if at := recordsNamed(zone, name, "A", "AAAA"); len(at) > 0 {
-				ip = resolveRecordAddress(str(at[0]["value"]), str(at[0]["type"]), name, ips)
-				source = "record"
-			}
-			hosts = append(hosts, nsHostCheck{Name: name, Label: h.Label, IP: ip, Source: source})
+		if zone, _ := zones[domain].(map[string]any); zone != nil {
+			exists = true
+			hosts, editable = zoneHosts(domain, zone, ips)
 		}
 	})
 	return hosts, editable, exists
+}
+
+// zoneHosts lists the nameservers a zone should be delegated to. editable is
+// false when NS records at the apex decide them.
+func zoneHosts(domain string, zone map[string]any, ips dnsconfig.IPConfig) (hosts []nsHostCheck, editable bool) {
+	if own := recordsNamed(zone, domain, "NS"); len(own) > 0 {
+		for _, r := range own {
+			name := strings.ToLower(strings.TrimSuffix(str(r["value"]), "."))
+			ip := ""
+			if at := recordsNamed(zone, name, "A", "AAAA"); len(at) > 0 {
+				ip = resolveRecordAddress(str(at[0]["value"]), str(at[0]["type"]), name, ips)
+			}
+			hosts = append(hosts, nsHostCheck{Name: name, IP: ip, Source: "record"})
+		}
+		return hosts, false
+	}
+	ns, _ := zoneNameservers(domain, zone, ips)
+	for _, h := range ns.Hosts {
+		name := h.Label + "." + domain
+		ip := h.IP
+		source := "manual"
+		if ip == "" {
+			ip = h.Auto
+			source = "auto"
+		}
+		if at := recordsNamed(zone, name, "A", "AAAA"); len(at) > 0 {
+			ip = resolveRecordAddress(str(at[0]["value"]), str(at[0]["type"]), name, ips)
+			source = "record"
+		}
+		hosts = append(hosts, nsHostCheck{Name: name, Label: h.Label, IP: ip, Source: source})
+	}
+	return hosts, true
+}
+
+// sameHosts reports whether two lists name the same nameservers at the same
+// addresses, whatever a check found out about them.
+func sameHosts(a, b []nsHostCheck) bool {
+	return slices.EqualFunc(a, b, func(x, y nsHostCheck) bool {
+		return x.Name == y.Name && x.IP == y.IP && x.Source == y.Source
+	})
 }
 
 // resolveRecordAddress is the address odac-dns answers with for a record: an
@@ -356,10 +383,12 @@ func (d *DNS) runNSCheck(ctx context.Context, domain string) api.Result {
 	if editable {
 		if updated := d.reconcileNameservers(domain, hosts, deleg, ips); updated {
 			// Refresh expected IPs in the response after automatic address updates.
-			refreshed, _, ok := d.expectedNameserverHosts(domain, ips)
-			if ok && len(refreshed) == len(hosts) {
+			refreshed, _, _ := d.expectedNameserverHosts(domain, ips)
+			for _, now := range refreshed {
 				for i := range hosts {
-					hosts[i].IP = refreshed[i].IP
+					if hosts[i].Name == now.Name {
+						hosts[i].IP = now.IP
+					}
 				}
 			}
 		}
@@ -512,7 +541,8 @@ func resolversServfail(ctx context.Context, ex dnsquery.Exchanger, resolvers []s
 // reconcileNameservers applies what a definite check proved to a managed zone:
 // pins an automatic address to the server's glue IP, re-picks an automatic
 // address when the host is definitely missing at the parent, and drops retired
-// names once every current host is ok.
+// names once every current host is ok. It leaves a zone alone that was changed
+// while the check was on the network, since hosts then describe another setting.
 func (d *DNS) reconcileNameservers(domain string, hosts []nsHostCheck, deleg parentDelegation, ips dnsconfig.IPConfig) bool {
 	statusByName := map[string]string{}
 	allOK := len(hosts) > 0
@@ -532,6 +562,9 @@ func (d *DNS) reconcileNameservers(domain string, hosts []nsHostCheck, deleg par
 		zones, _ := d.cfg.Get("dns").(map[string]any)
 		zone, _ := zones[domain].(map[string]any)
 		if zone == nil || len(recordsNamed(zone, domain, "NS")) > 0 {
+			return
+		}
+		if current, _ := zoneHosts(domain, zone, ips); !sameHosts(current, hosts) {
 			return
 		}
 		ns, _ := zoneNameservers(domain, zone, ips)
@@ -899,20 +932,20 @@ func (d *DNS) maybeBackgroundNSCheck(bgCtx context.Context, gen uint64) {
 		ctx, cancel := context.WithTimeout(parent, d.checkTimeout())
 		defer cancel()
 
-		res := d.runSerializedNSCheck(ctx, domain)
-		if res.Status {
+		d.nsMu.Lock()
+		checkGen := d.nsCacheGen
+		d.nsMu.Unlock()
+		res, ran := d.runSerializedNSCheck(ctx, domain)
+		switch {
+		case !ran:
 			d.nsMu.Lock()
-			if d.nsCache == nil {
-				d.nsCache = map[string]nsCheckCacheEntry{}
-			}
-			now := d.now()
-			d.nsCache[domain] = nsCheckCacheEntry{res: res, expiresAt: now.Add(d.checkCacheTTL())}
-			if d.bgLastCheck == nil {
-				d.bgLastCheck = map[string]time.Time{}
-			}
-			d.bgLastCheck[domain] = now
+			delete(d.bgLastCheck, domain) // it never had its turn, so it stays due
 			d.nsMu.Unlock()
-		} else {
+		case res.Status:
+			d.nsMu.Lock()
+			d.keepNSCheckLocked(domain, res, checkGen)
+			d.nsMu.Unlock()
+		default:
 			d.log.Log(fmt.Sprintf("Background NS check for %s skipped: %s", domain, res.Message))
 		}
 	}()
