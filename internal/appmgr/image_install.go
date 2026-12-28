@@ -339,6 +339,7 @@ func (m *Manager) stopRetrying(id any, install bool, err error) {
 	if install || refusal.Reason == docker.ImagePlatform || refusal.Reason == docker.ImageTooLarge {
 		m.log.Error("App %s is stopped: its image was refused (%s)", jsString(id), refusal.Reason)
 		m.set(id, map[string]any{"active": false})
+		m.proxySync()
 		return
 	}
 	key, ok := id.(float64)

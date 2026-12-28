@@ -201,6 +201,9 @@ func TestInterruptedImageInstallResumes(t *testing.T) {
 	if len(fx.dock.installs) != 1 || fx.findApp("web")["active"] != false {
 		t.Fatalf("installs = %v, app = %v", fx.dock.installs, fx.findApp("web"))
 	}
+	if fx.proxy.syncs == 0 {
+		t.Error("the proxy still takes the stopped app for running")
+	}
 }
 
 // The pulse runs every second, and each try can be a full download.
