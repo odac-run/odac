@@ -70,8 +70,8 @@ func TestFetchDownloadsAndHashes(t *testing.T) {
 	if sum != hex.EncodeToString(want[:]) {
 		t.Errorf("sum = %s", sum)
 	}
-	if again, err := FileSHA256(dst); err != nil || again != sum {
-		t.Errorf("FileSHA256 = %s, %v", again, err)
+	if raw, err := os.ReadFile(dst); err != nil || string(raw) != body {
+		t.Errorf("stored %d bytes, %v", len(raw), err)
 	}
 }
 

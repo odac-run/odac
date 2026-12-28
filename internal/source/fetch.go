@@ -203,17 +203,3 @@ func refusal(resp *http.Response) error {
 	}
 	return &TransferError{Code: body.Code, Err: fmt.Errorf("the upload server refused the transfer (%s)", body.Code)}
 }
-
-// FileSHA256 hashes a stored archive, which must be a plain file.
-func FileSHA256(path string) (string, error) {
-	f, err := openRegular(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
-}

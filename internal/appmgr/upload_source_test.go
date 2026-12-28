@@ -414,6 +414,49 @@ func TestRedeployUpload(t *testing.T) {
 	}
 }
 
+// A container with the whole app directory as a volume can put a link in place
+// of .source. Nothing it names outside the app may be read, written or removed.
+func TestStoredArchivesStayInTheAppsDirectory(t *testing.T) {
+	fx := newUploadFixture(t, nil)
+	first := fx.mustFetch(t, "up1", map[string]string{"index.html": "1"})
+	fx.mustCreate(t, "site", "up1")
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "victim")
+	os.WriteFile(victim, []byte("x"), 0o600)
+	kept := filepath.Join(fx.apps, "site", keptDir)
+	archive, err := os.ReadFile(filepath.Join(kept, first+".zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(outside, first+".zip"), archive, 0o600)
+	os.RemoveAll(kept)
+	if err := os.Symlink(outside, kept); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := fx.m.Redeploy(RedeployPayload{Container: "site"}); r.Status || code(r) != "source_missing" {
+		t.Errorf("built an archive read through a link: %+v", r)
+	}
+	fx.m.pruneArchives("site", map[string]any{"sha256": first, "format": "zip"})
+	second := fx.mustFetch(t, "up2", map[string]string{"index.html": "2"})
+	if r := fx.m.Redeploy(RedeployPayload{Container: "site", Source: "up2"}); !r.Status {
+		t.Fatalf("redeploy: %v", r.Message)
+	}
+	fx.waitIdle(t)
+	if got := dirNames(outside); len(got) != 2 {
+		t.Errorf("outside = %v", got)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Error(err)
+	}
+	if got := fx.kept("site"); !slices.Equal(got, []string{second + ".zip"}) {
+		t.Errorf("kept = %v", got)
+	}
+	if got := fx.staging(); len(got) != 0 {
+		t.Errorf("staging = %v", got)
+	}
+}
+
 func TestRedeployGitRefusesASource(t *testing.T) {
 	fx := newUploadFixture(t, []any{map[string]any{"id": float64(1), "name": "web", "type": "git", "url": "https://github.com/a/b.git"}})
 	if r := fx.m.Redeploy(RedeployPayload{Container: "web", Source: "up1"}); r.Status || len(fx.dock.buildCalls) != 0 {

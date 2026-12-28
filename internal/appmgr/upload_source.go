@@ -9,14 +9,16 @@ package appmgr
 //	<apps>/.uploads/build-<id>/    the unpacked copy one build works on
 //	<apps>/<app>/.source/<sha256>.<format>  the running version's archive
 //
-// No app name starts with a dot, so .uploads never collides with one. It is on
-// the apps' own file system, so storing an archive is a link and not a copy.
+// No app name starts with a dot, so .uploads never collides with one.
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +29,7 @@ import (
 
 	"odac/internal/api"
 	"odac/internal/applog"
+	"odac/internal/backup/plainfile"
 	"odac/internal/diskspace"
 	"odac/internal/docker"
 	"odac/internal/report"
@@ -445,13 +448,18 @@ func (m *Manager) redeployUploadSource(name string, app map[string]any, payload 
 	if running == nil {
 		return missing()
 	}
-	// The archive can share a directory with the app's volumes, so it is
-	// checked against the record before it is built.
-	archive := keptArchive(filepath.Join(m.appsPath(), name), running)
-	if sum, err := source.FileSHA256(archive); err != nil || sum != running["sha256"] {
+	archive, err := m.takeArchive(name, running)
+	if err != nil {
+		m.log.Error("The kept archive of %s cannot be built: %s", name, err.Error())
+		m.dropTree(filepath.Dir(archive))
 		return missing()
 	}
 	src := m.archiveSource(name, archive, running)
+	dropTree := src.close
+	src.close = func() {
+		dropTree()
+		m.dropTree(filepath.Dir(archive))
+	}
 	return src, nil
 }
 
@@ -477,7 +485,6 @@ func (m *Manager) stagedCodeSource(name, id string, running map[string]any) (*co
 	stagedDir := filepath.Join(m.uploadsPath(), id)
 	archive := filepath.Join(stagedDir, stagedFile)
 	upload := staged.record()
-	kept := keptArchive(appDir, upload)
 	stored, keep := false, false
 
 	src := m.archiveSource(name, archive, upload)
@@ -485,7 +492,7 @@ func (m *Manager) stagedCodeSource(name, id string, running map[string]any) (*co
 	// Stored before the container changes: a full disk must fail the deploy
 	// while the old version still runs.
 	src.built = func() error {
-		if err := storeArchive(archive, kept); err != nil {
+		if err := storeArchive(archive, appDir, upload); err != nil {
 			return err
 		}
 		stored = true
@@ -505,11 +512,7 @@ func (m *Manager) stagedCodeSource(name, id string, running map[string]any) (*co
 	src.close = func() {
 		dropTree()
 		if stored && !keep && (running == nil || running["sha256"] != upload["sha256"]) {
-			os.Remove(kept)
-			// Only when nothing else is in them: the directory may hold
-			// volumes, or what an earlier app of the name left.
-			os.Remove(filepath.Dir(kept))
-			os.Remove(appDir)
+			removeArchive(appDir, upload)
 		}
 		m.releaseUpload(id)
 	}
@@ -542,32 +545,39 @@ func (m *Manager) archiveSource(name, archive string, upload map[string]any) *co
 	}
 }
 
-// storeArchive links src to dst, copying when the app's directory is on
-// another file system.
-func storeArchive(src, dst string) error {
-	dir := filepath.Dir(dst)
-	// A container with the whole app directory as a volume could have put a
-	// link here, which would redirect the write.
-	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
-		if err := os.Remove(dir); err != nil {
+// The app's directory can be one of its volumes, so its container may swap
+// .source for a link at any moment. Everything below goes through an os.Root on
+// the app's directory, which such a link cannot leave.
+
+// storeArchive copies the archive at src into the app's directory. A link would
+// share the file with the staged upload, which a retry still builds.
+func storeArchive(src, appDir string, upload map[string]any) error {
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(appDir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if info, err := root.Lstat(keptDir); err == nil && !info.IsDir() {
+		if err := root.Remove(keptDir); err != nil {
 			return err
 		}
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := root.MkdirAll(keptDir, 0o700); err != nil {
 		return err
-	}
-	if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if os.Link(src, dst) == nil {
-		return nil
 	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	dst := keptArchive("", upload)
+	if err := root.RemoveAll(dst); err != nil {
+		return err
+	}
+	out, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -579,27 +589,82 @@ func storeArchive(src, dst string) error {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(dst)
+		root.Remove(dst)
 	}
 	return err
 }
 
-// pruneArchives keeps only the archive of the version now running.
-func (m *Manager) pruneArchives(name string, running map[string]any) {
-	keep := keptArchive(filepath.Join(m.appsPath(), name), running)
-	dir := filepath.Dir(keep)
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+// takeArchive copies the running version's archive to where only ODAC writes,
+// checks that copy against the record and returns its path. Checking the kept
+// file itself would leave its container time to change it before it is unpacked.
+// The caller drops the directory it lies in with dropTree, also on an error.
+func (m *Manager) takeArchive(name string, running map[string]any) (string, error) {
+	entry := buildTreePfx + generateRuntimeID("")
+	archive := filepath.Join(m.uploadsPath(), entry, stagedFile)
+	m.holdUpload(entry)
+	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
+		return archive, err
+	}
+	in, err := plainfile.OpenBelow(m.appsPath(), filepath.Join(name, keptArchive("", running)))
+	if err != nil {
+		return archive, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(archive, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return archive, err
+	}
+	size, _ := jsNumber(running["size"])
+	hash := sha256.New()
+	// One byte more than recorded is already another file.
+	_, err = io.Copy(io.MultiWriter(out, hash), io.LimitReader(in, int64(size)+1))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && hex.EncodeToString(hash.Sum(nil)) != running["sha256"] {
+		err = errors.New("the kept archive is not the one this app runs")
+	}
+	return archive, err
+}
+
+// removeArchive removes one archive from the app's directory, and the
+// directories when nothing else is in them: they may hold volumes, or what an
+// earlier app of the name left.
+func removeArchive(appDir string, upload map[string]any) {
+	root, err := os.OpenRoot(appDir)
+	if err != nil {
 		return
 	}
-	entries, err := os.ReadDir(dir)
+	root.Remove(keptArchive("", upload))
+	root.Remove(keptDir)
+	root.Close()
+	os.Remove(appDir)
+}
+
+// pruneArchives keeps only the archive of the version now running.
+func (m *Manager) pruneArchives(name string, running map[string]any) {
+	root, err := os.OpenRoot(filepath.Join(m.appsPath(), name))
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	if info, err := root.Lstat(keptDir); err != nil || !info.IsDir() {
+		return
+	}
+	kept, err := root.OpenRoot(keptDir)
+	if err != nil {
+		return
+	}
+	defer kept.Close()
+	entries, err := fs.ReadDir(kept.FS(), ".")
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if e.Name() == filepath.Base(keep) {
+		if e.Name() == filepath.Base(keptArchive("", running)) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+		if err := kept.RemoveAll(e.Name()); err != nil {
 			m.log.Error("Could not remove the previous archive of %s: %s", name, err.Error())
 		}
 	}
