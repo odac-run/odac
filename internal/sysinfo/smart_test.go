@@ -286,6 +286,15 @@ func TestRunSmartctlStopsAtTheDeadline(t *testing.T) {
 	}
 }
 
+func TestRunSmartctlStopsAtTooMuchOutput(t *testing.T) {
+	fakeSmartctl(t, `exec yes`)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if out, _, err := runSmartctl(ctx, "sda"); !errors.Is(err, errSmartOutput) || out != nil {
+		t.Errorf("%d bytes, err = %v", len(out), err)
+	}
+}
+
 func TestRunSmartctlMissing(t *testing.T) {
 	previous := lookPath
 	t.Cleanup(func() { lookPath = previous })

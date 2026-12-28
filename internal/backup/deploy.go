@@ -129,11 +129,14 @@ func (m *Manager) settleWait(job settings.JobView, now time.Time) time.Time {
 		return time.Time{}
 	}
 	idle, until := m.groupIdle(group)
-	if idle {
-		return time.Time{}
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if idle {
+		// A busy host may still postpone the run, and a deploy in the
+		// meantime is a new wait.
+		delete(m.settling, job.ID)
+		return time.Time{}
+	}
 	since, waiting := m.settling[job.ID]
 	if !waiting {
 		m.settling[job.ID] = now

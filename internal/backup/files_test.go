@@ -337,6 +337,27 @@ func TestARunWaitsForAStartedAppToSettle(t *testing.T) {
 	}
 }
 
+// A run that settled but was postponed waits again for the next deploy.
+func TestSettlingStartsOverAfterItEnded(t *testing.T) {
+	h := newHarness(t)
+	h.app("db")
+	j := h.job("j1", "t1", 24*60, "db")
+	h.m.DeployStarted("db")
+	h.m.DeployEnded("db")
+	if h.m.settleWait(j, h.clock.Now()).IsZero() {
+		t.Fatal("did not wait for the first deploy")
+	}
+	h.clock.Add(10 * time.Minute)
+	if u := h.m.settleWait(j, h.clock.Now()); !u.IsZero() {
+		t.Fatalf("still waits until %s", u)
+	}
+	h.m.DeployStarted("db")
+	h.m.DeployEnded("db")
+	if h.m.settleWait(j, h.clock.Now()).IsZero() {
+		t.Fatal("did not wait for the second deploy")
+	}
+}
+
 // An app deployed over and over, or for long, does not hold the job back.
 func TestSettlingDoesNotPostponeForever(t *testing.T) {
 	h := newHarness(t)

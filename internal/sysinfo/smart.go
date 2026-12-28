@@ -1,6 +1,7 @@
 package sysinfo
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +30,10 @@ const (
 
 	// smartRoundTimeout bounds a whole round, so it ends well before the next.
 	smartRoundTimeout = 10 * time.Minute
+
+	// smartMaxOutput is far above any report. Past it smartctl is not worth
+	// this server's memory.
+	smartMaxOutput = 1 << 20
 
 	// smartAsleepExit is the exit status asked of smartctl for a drive it left
 	// asleep. smartctl's own statuses never set these two bits together: it
@@ -87,6 +92,9 @@ func (i *Info) DiskHealth() []any {
 	var out []any
 	seen := map[string]bool{}
 	for _, name := range smartDiscover() {
+		if round.Err() != nil {
+			break
+		}
 		disk, ok := readSmart(round, name)
 		if !ok {
 			continue
@@ -148,15 +156,38 @@ func runSmartctl(ctx context.Context, name string) ([]byte, int, error) {
 		"--json=c", "--nocheck=standby,"+strconv.Itoa(smartAsleepExit),
 		"--info", "--health", "--attributes", "--log=ssd", "/dev/"+name)
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	var stdout smartOutput
+	cmd.Stdout = &stdout
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return nil, 0, ctx.Err()
 	}
+	if stdout.over {
+		return nil, 0, errSmartOutput
+	}
+	out := stdout.buf.Bytes()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.Exited() {
 		return out, exit.ExitCode(), nil
 	}
 	return out, 0, err
+}
+
+var errSmartOutput = errors.New("smartctl printed too much")
+
+// smartOutput holds up to smartMaxOutput bytes and ends the command that prints
+// more. The buffer is a field, so io.Copy cannot reach its ReadFrom.
+type smartOutput struct {
+	buf  bytes.Buffer
+	over bool
+}
+
+func (o *smartOutput) Write(p []byte) (int, error) {
+	if o.buf.Len()+len(p) > smartMaxOutput {
+		o.over = true
+		return 0, errSmartOutput
+	}
+	return o.buf.Write(p)
 }
 
 // readSmart reads one disk. ok is false when it has nothing to report.
