@@ -223,6 +223,55 @@ func TestRateLimitSurvivesACancelledRun(t *testing.T) {
 	}
 }
 
+// A request the limits refuse changes nothing and probes nothing.
+func TestARefusedRequestLeavesTheStateAlone(t *testing.T) {
+	t.Run("rate limit", func(t *testing.T) {
+		fx := newLimitFixture(t, vUnknown, vUnknown)
+		fx.err = rateLimitError("7200")
+		fx.scanTick()
+		fx.s.mu.Lock()
+		st := fx.s.stateLocked("example.com")
+		st.holdReason, st.holdCount, st.holdUntil = "held", 2, fx.clock.Add(time.Minute)
+		st.proven = provenHTTP
+		fx.s.mu.Unlock()
+
+		before, probes := fx.state("example.com"), fx.reach.probes()
+		fx.s.Renew("example.com")
+		fx.waitIdle(t)
+		if got := fx.state("example.com"); got != before {
+			t.Fatalf("state = %+v, want %+v", got, before)
+		}
+		if n := fx.reach.probes(); n != probes {
+			t.Fatalf("probes = %d, want %d", n, probes)
+		}
+	})
+	t.Run("hourly limit", func(t *testing.T) {
+		fx := newLimitFixture(t, vYes, vNo)
+		fx.scanTick()
+		fx.clock = fx.clock.Add(11 * time.Minute)
+		fx.scanTick() // the second failure in the hour, each by both challenge types
+		if len(fx.orders) != 4 {
+			t.Fatalf("orders = %d", len(fx.orders))
+		}
+		proven, probes := fx.state("example.com").proven, fx.reach.probes()
+		for range 3 {
+			fx.s.Renew("example.com")
+			fx.waitIdle(t)
+		}
+		if n := fx.reach.probes(); n != probes {
+			t.Fatalf("probes = %d, want %d", n, probes)
+		}
+		if got := fx.state("example.com").proven; got != proven {
+			t.Fatalf("proven = %v, want %v", got, proven)
+		}
+		fx.clock = fx.clock.Add(50 * time.Minute)
+		fx.scanTick()
+		if len(fx.orders) != 6 {
+			t.Fatalf("orders = %d: the request did not shorten the backoff", len(fx.orders))
+		}
+	})
+}
+
 func TestProofEndsALongBackoff(t *testing.T) {
 	fx := newLimitFixture(t, vUnknown, vNo)
 	fx.advance(5*time.Hour, fx.scanTick) // orders at 0m, 10m, 70m, 250m

@@ -570,14 +570,18 @@ func (s *SSL) run(domain string, why trigger) {
 	now := s.now()
 	waiting := false
 	if st := s.checked[domain]; st != nil {
-		if fresh {
+		until := st.limitUntil
+		if fresh && !until.After(now) {
 			st.liftHold()
 			st.shorten()
-			st.proven, st.nextProbe = 0, time.Time{}
 		}
-		until := st.limitUntil
-		if waiting = st.interval.After(now); waiting && (s.preflight == nil || st.proven&provenHTTP != 0 || st.nextProbe.After(now)) {
+		// No request shortens the backoff further, so a preflight would spend
+		// queries on an order that cannot follow.
+		if waiting = st.interval.After(now); waiting && (fresh || s.preflight == nil || st.proven&provenHTTP != 0 || st.nextProbe.After(now)) {
 			until = later(until, st.interval)
+		}
+		if fresh && !until.After(now) {
+			st.proven, st.nextProbe = 0, time.Time{}
 		}
 		if until.After(now) || st.holdUntil.After(now) {
 			s.mu.Unlock()
