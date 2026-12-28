@@ -252,6 +252,24 @@ func TestAFileRollbackCanRunAgain(t *testing.T) {
 	}
 }
 
+// The names come from a journal on disk. Without them the paths they make are
+// the app's own directory.
+func TestAFileJobWithoutNamesRemovesNothing(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.conf")
+	writeFile(t, p, "x", 0o600)
+	v := &volumeJob{Path: p, Root: dir, Mode: modeReplace, File: true}
+	if err := v.rollback(func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.commit(); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, p) != "x" {
+		t.Fatal("the app's directory was removed")
+	}
+}
+
 // A run asked for right after an app started used to leave that app to a
 // follow-up and was recorded as partial.
 func TestARunWaitsForAStartedAppToSettle(t *testing.T) {

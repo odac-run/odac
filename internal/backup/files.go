@@ -288,6 +288,9 @@ func (v *volumeJob) rollbackFile(save func() error) error {
 		}
 	}
 	if v.Phase == volOut {
+		if v.Keep == "" {
+			return fmt.Errorf("backup: the journal does not say where the original of %s is", v.Path)
+		}
 		if err := os.Rename(v.keep(), v.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -296,16 +299,26 @@ func (v *volumeJob) rollbackFile(save func() error) error {
 			return err
 		}
 	}
-	return os.RemoveAll(v.staging())
+	return v.dropFileWork(false)
 }
 
 func (v *volumeJob) commitFile() error {
 	if err := v.checkFile(); err != nil {
 		return err
 	}
-	err := os.RemoveAll(v.keep())
-	if serr := os.RemoveAll(v.staging()); err == nil {
-		err = serr
+	return v.dropFileWork(true)
+}
+
+// dropFileWork removes the staging directory, and with keep the original set
+// aside. Without its name in the journal either path is the directory the file
+// lies in, which is the app's.
+func (v *volumeJob) dropFileWork(keep bool) error {
+	var err error
+	if keep && v.Keep != "" {
+		err = os.RemoveAll(v.keep())
+	}
+	if v.Staging != "" {
+		err = errors.Join(err, os.RemoveAll(v.staging()))
 	}
 	return err
 }
