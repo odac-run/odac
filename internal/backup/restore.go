@@ -1384,7 +1384,9 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 	// All of them first: whether one lies in another is asked below, and every
 	// later lookup by host path (a dump's file, ClickHouse's parts) must find a
 	// volume under the same name.
+	seen := make([]string, len(ap.app.Volumes)) // as the record names them, for Sees
 	for i, v := range ap.app.Volumes {
+		seen[i] = v.Host
 		path := filepath.Clean(v.Host)
 		switch {
 		case root == "" || within(path, root):
@@ -1428,12 +1430,18 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("%s lies in the directory the database is loaded into and is not restored", strings.TrimSuffix(v.Container, ":ro")))
 				continue
 			}
+			if m.cfg.Sees != nil && !m.cfg.Sees(seen[i]) {
+				// The helper would write the engine's file, and the swap
+				// would look for it in this server's own file system.
+				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("%s is outside what this server can reach and is not restored", strings.TrimSuffix(v.Container, ":ro")))
+				continue
+			}
 			vj.File, vj.source = true, file
 			vj.Mode, vj.Staging, vj.Keep = modeReplace, fmt.Sprintf("%s-%d", tag, i), fmt.Sprintf("%s-%d-keep", tag, i)
 			if p.req.Mode == RestoreNewApp {
 				vj.Mode, vj.Keep = modeNew, ""
 			}
-		case m.mountedFile(v.Host):
+		case m.mountedFile(seen[i]):
 			// A run from before mounted files were stored. A new app's is
 			// the copy it was created with.
 			if p.req.Mode != RestoreNewApp {

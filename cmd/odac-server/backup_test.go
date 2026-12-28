@@ -55,3 +55,20 @@ func TestBackupActionsMatchTheHubAndAreClosedToApps(t *testing.T) {
 		}
 	}
 }
+
+// In a container, the engine and this server share the data mount alone.
+func TestSeesHostPath(t *testing.T) {
+	apps := func() string { return "/app/data/apps/" }
+	sees := seesHostPath("/var/lib/odac", "/app/.odac", apps)
+	for p, want := range map[string]bool{
+		"/app/.odac/apps/x/a.conf": true, "/app/data/apps/x/a.conf": true, "/app/.odac/../bin/odac": false,
+		"/app/bin/odac": false, "/app/.odac-other/x": false, "/app/.odac": false, "/etc/hosts": false,
+	} {
+		if got := sees(p); got != want {
+			t.Errorf("%s: %v", p, got)
+		}
+	}
+	if !seesHostPath("", "/x", apps)("/etc/hosts") {
+		t.Error("without a container every path is shared")
+	}
+}

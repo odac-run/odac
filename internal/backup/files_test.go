@@ -171,6 +171,18 @@ func TestRestorePutsAMountedFileBack(t *testing.T) {
 	noLeftovers(t, filepath.Dir(conf), s.pg)
 }
 
+func TestRestoreLeavesAFileThisServerCannotSee(t *testing.T) {
+	s, conf, run := fileRestore(t)
+	s.m.cfg.Sees = func(p string) bool { return p != conf }
+	if _, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: run, Apps: []string{"db"}, Mode: RestoreInPlace}); err != nil {
+		t.Fatal(err)
+	}
+	res := s.wait()
+	if res.Status != StatusOK || read(t, conf) != "v2" || !strings.Contains(strings.Join(res.Apps[0].Warnings, "\n"), "pg.conf is outside") {
+		t.Fatalf("%q after %+v", read(t, conf), res)
+	}
+}
+
 func TestAFailedRestoreKeepsTheMountedFile(t *testing.T) {
 	s, conf, run := fileRestore(t)
 	s.run.loadErr = &proto.Error{Code: proto.CodeStream, Message: "bad dump"}
