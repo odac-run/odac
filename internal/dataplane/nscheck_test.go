@@ -702,3 +702,37 @@ func TestNSCheckAsksOnlyPublicParents(t *testing.T) {
 		})
 	}
 }
+
+// A server without IPv4 reaches no IPv4 nameserver, however many the parent has.
+func TestResolveNSServersPrefersTheReachableFamily(t *testing.T) {
+	fnet := newFakeDNSNet()
+	asked := map[uint16]int{}
+	var mu sync.Mutex
+	fnet.handlers["r1"] = func(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
+		mu.Lock()
+		asked[q.Question[0].Qtype]++
+		mu.Unlock()
+		m := new(dns.Msg)
+		m.SetReply(q)
+		n := strings.TrimSuffix(strings.TrimPrefix(q.Question[0].Name, "ns"), ".nic.example.")
+		if q.Question[0].Qtype == dns.TypeA {
+			m.Answer = []dns.RR{rrA(q.Question[0].Name, "192.5.6."+n)}
+		} else if n == "1" {
+			m.Answer = []dns.RR{rrAAAA(q.Question[0].Name, "2606:4700::"+n)}
+		}
+		return m, nil
+	}
+	names := []string{"ns1.nic.example", "ns2.nic.example", "ns3.nic.example", "ns4.nic.example"}
+
+	got := resolveNSServers(context.Background(), fnet, []string{"r1"}, names, false)
+	if want := []string{"192.5.6.1:53", "192.5.6.2:53", "192.5.6.3:53"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("servers = %v, want %v", got, want)
+	}
+	if asked[dns.TypeAAAA] != 0 {
+		t.Errorf("%d queries for a family that is not needed", asked[dns.TypeAAAA])
+	}
+	got = resolveNSServers(context.Background(), fnet, []string{"r1"}, names, true)
+	if want := []string{"[2606:4700::1]:53", "192.5.6.1:53", "192.5.6.2:53"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("servers without IPv4 = %v, want %v", got, want)
+	}
+}

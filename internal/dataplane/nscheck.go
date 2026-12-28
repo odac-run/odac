@@ -3,8 +3,10 @@ package dataplane
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -326,7 +328,7 @@ func (d *DNS) runNSCheck(ctx context.Context, domain string) api.Result {
 
 	ex := d.checkExchanger()
 	resolvers := d.checkResolvers()
-	deleg := queryParentDelegation(ctx, ex, resolvers, domain)
+	deleg := queryParentDelegation(ctx, ex, resolvers, domain, ips)
 	if !deleg.known {
 		for i := range hosts {
 			hosts[i].Status = nsStatusUnknown
@@ -584,13 +586,15 @@ func preferredOwnGlue(glue []string, ips dnsconfig.IPConfig) string {
 }
 
 // queryParentDelegation finds the parent zone's authoritative nameservers and
-// reads the delegation NS records and glue for domain.
-func queryParentDelegation(ctx context.Context, ex dnsquery.Exchanger, resolvers []string, domain string) parentDelegation {
+// reads the delegation NS records and glue for domain. ips tells which address
+// family this server can be expected to reach them over.
+func queryParentDelegation(ctx context.Context, ex dnsquery.Exchanger, resolvers []string, domain string, ips dnsconfig.IPConfig) parentDelegation {
 	parentNS := findParentNS(ctx, ex, resolvers, domain)
 	if len(parentNS) == 0 {
 		return parentDelegation{}
 	}
-	servers := resolveNSServers(ctx, ex, resolvers, parentNS)
+	onlyIPv6 := len(publicEntries(ips.IPv4)) == 0 && len(publicEntries(ips.IPv6)) > 0
+	servers := resolveNSServers(ctx, ex, resolvers, parentNS, onlyIPv6)
 	if len(servers) == 0 {
 		return parentDelegation{}
 	}
@@ -653,48 +657,44 @@ func findParentNS(ctx context.Context, ex dnsquery.Exchanger, resolvers []string
 }
 
 // resolveNSServers turns parent NS hostnames into up to maxParentNSQueries
-// host:53 addresses, preferring IPv4 and falling back to IPv6. Whoever owns the
-// parent zone picks these addresses, so only public ones are asked: a private
-// one would aim the queries at the internal network, and loopback at odac-dns,
-// whose own answer would pass for the parent's.
-func resolveNSServers(ctx context.Context, ex dnsquery.Exchanger, resolvers []string, names []string) []string {
-	var v4, v6 []string
-	seen := map[string]bool{}
-	limit := min(len(names), maxParentNSNames)
-	for _, name := range names[:limit] {
-		if rrs, ok := dnsquery.First(ctx, ex, resolvers, name, dns.TypeA); ok {
-			for _, rr := range rrs {
-				if a, ok := rr.(*dns.A); ok {
-					if addr, ok := netip.AddrFromSlice(a.A.To4()); ok && netutil.IsPublicAddr(addr) {
-						hp := netip.AddrPortFrom(addr, 53).String()
-						if !seen[hp] {
-							seen[hp] = true
-							v4 = append(v4, hp)
-						}
-					}
-				}
-			}
-		}
-		if len(v4) >= maxParentNSQueries {
-			break
-		}
-		if rrs, ok := dnsquery.First(ctx, ex, resolvers, name, dns.TypeAAAA); ok {
-			for _, rr := range rrs {
-				if aaaa, ok := rr.(*dns.AAAA); ok {
-					if addr, ok := netip.AddrFromSlice(aaaa.AAAA.To16()); ok && netutil.IsPublicAddr(addr.Unmap()) {
-						hp := netip.AddrPortFrom(addr.Unmap(), 53).String()
-						if !seen[hp] {
-							seen[hp] = true
-							v6 = append(v6, hp)
-						}
-					}
-				}
-			}
-		}
+// host:53 addresses. The other family is looked up only when the preferred one
+// does not fill the list: nearly every top level domain has enough IPv4
+// nameservers to leave no room for an IPv6 one, which is all that a server
+// without IPv4 can reach. Whoever owns the parent zone picks these addresses, so
+// only public ones are asked: a private one would aim the queries at the
+// internal network, and loopback at odac-dns, whose own answer would pass for
+// the parent's.
+func resolveNSServers(ctx context.Context, ex dnsquery.Exchanger, resolvers []string, names []string, preferIPv6 bool) []string {
+	families := []uint16{dns.TypeA, dns.TypeAAAA}
+	if preferIPv6 {
+		families = []uint16{dns.TypeAAAA, dns.TypeA}
 	}
-	out := append(v4, v6...)
-	if len(out) > maxParentNSQueries {
-		out = out[:maxParentNSQueries]
+	names = names[:min(len(names), maxParentNSNames)]
+	var out []string
+	for _, family := range families {
+		for _, name := range names {
+			rrs, _ := dnsquery.First(ctx, ex, resolvers, name, family)
+			for _, rr := range rrs {
+				var ip net.IP
+				switch r := rr.(type) {
+				case *dns.A:
+					ip = r.A
+				case *dns.AAAA:
+					ip = r.AAAA
+				}
+				addr, ok := netip.AddrFromSlice(ip)
+				if addr = addr.Unmap(); !ok || !netutil.IsPublicAddr(addr) {
+					continue
+				}
+				server := netip.AddrPortFrom(addr, 53).String()
+				if slices.Contains(out, server) {
+					continue
+				}
+				if out = append(out, server); len(out) == maxParentNSQueries {
+					return out
+				}
+			}
+		}
 	}
 	return out
 }
