@@ -465,6 +465,10 @@ func evaluateDelegation(domain string, hosts []nsHostCheck, deleg parentDelegati
 		}
 		if h.Source == "auto" || h.IP == "" {
 			if bad := firstForeignIP(glue, ips); bad != "" {
+				if addressUnknown(h.IP, bad, ips) {
+					h.Status = nsStatusUnknown
+					continue
+				}
 				h.Status = nsStatusWrongIP
 				h.Found = bad
 				continue
@@ -546,7 +550,11 @@ func (d *DNS) reconcileNameservers(domain string, hosts []nsHostCheck, deleg par
 					}
 				}
 			case nsStatusMissing:
-				if next := defaultNameserverAddress(fqdn, domain, ips); next != "" {
+				// A server that seems to have lost its IPv4 may only have failed
+				// to look it up, see settleAuto.
+				next := defaultNameserverAddress(fqdn, domain, ips)
+				lostIPv4 := strings.Contains(next, ":") && h.Auto != "" && !strings.Contains(h.Auto, ":")
+				if next != "" && !lostIPv4 {
 					h.Auto = next
 				}
 			}
@@ -801,6 +809,22 @@ func containsCanonicalIP(list []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// addressUnknown reports whether glue may be the server's own address after all:
+// it is of the family the host is expected at, and the server knows no public
+// address of that family. Behind NAT that is a failed lookup of the external
+// address, not a wrong delegation.
+func addressUnknown(expected, glue string, ips dnsconfig.IPConfig) bool {
+	v6 := strings.Contains(glue, ":")
+	if expected != "" && strings.Contains(expected, ":") != v6 {
+		return false
+	}
+	set := ips.IPv4
+	if v6 {
+		set = ips.IPv6
+	}
+	return len(publicEntries(set)) == 0
 }
 
 func firstForeignIP(glue []string, ips dnsconfig.IPConfig) string {

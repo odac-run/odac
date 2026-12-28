@@ -757,3 +757,49 @@ func TestResolveRecordAddress(t *testing.T) {
 		t.Errorf("without a known address = %q, want none", got)
 	}
 }
+
+// Behind NAT one failed lookup hides the external IPv4 while the delegation
+// still points at it.
+func TestNSCheckWithoutAKnownIPv4(t *testing.T) {
+	const parentIP = "192.5.6.53"
+	for _, tc := range []struct {
+		name, glue, status string
+	}{
+		{"delegated", "203.0.113.1", nsStatusUnknown},
+		{"missing", "", nsStatusMissing},
+		{"foreign IPv6 glue", "2001:db8::99", nsStatusWrongIP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fnet := newFakeDNSNet()
+			setupResolvers(fnet, "com", "a.gtld.example", parentIP, "example.com", dns.RcodeSuccess)
+			fnet.handlers[parentIP+":53"] = func(_ context.Context, q *dns.Msg) (*dns.Msg, error) {
+				m := new(dns.Msg)
+				m.SetReply(q)
+				m.Authoritative = tc.glue == ""
+				for _, host := range []string{"ns1.example.com", "ns2.example.com"} {
+					switch {
+					case tc.glue == "":
+					case strings.Contains(tc.glue, ":"):
+						m.Ns = append(m.Ns, rrNS("example.com", host))
+						m.Extra = append(m.Extra, rrAAAA(host, tc.glue))
+					default:
+						m.Ns = append(m.Ns, rrNS("example.com", host))
+						m.Extra = append(m.Extra, rrA(host, tc.glue))
+					}
+				}
+				return m, nil
+			}
+			d := newCheckDNS(t, []IPEntry{pub("203.0.113.1", "")}, nil, fnet)
+			d.Record(map[string]any{"name": "example.com", "type": "A", "value": "203.0.113.1"})
+			setIPs(d, []IPEntry{{Address: "10.0.0.2"}}, []IPEntry{pub("2001:db8::1", "")})
+
+			st := hostStatuses(t, d.CheckNameservers("example.com").Data.(map[string]any))
+			if got := st["ns1.example.com"]["status"]; got != tc.status {
+				t.Errorf("status = %v, want %s", got, tc.status)
+			}
+			if got := storedNS(t, d, "example.com").Hosts[0].Auto; got != "203.0.113.1" {
+				t.Errorf("automatic address moved to %s", got)
+			}
+		})
+	}
+}
