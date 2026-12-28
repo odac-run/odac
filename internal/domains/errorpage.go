@@ -54,7 +54,7 @@ func (d *Domain) ShowErrorPage(domainArg any) api.Result {
 	if !custom {
 		return api.Res(true, __("%s uses the default error page.", domain))
 	}
-	html, err := errorpage.ReadFile(errorpage.Path(d.cfg.BaseDir(), domain))
+	html, err := errorpage.ReadStored(errorpage.Path(d.cfg.BaseDir(), domain))
 	if err != nil {
 		return api.Res(false, __("The error page of %s cannot be read, so visitors get the default one: %s", domain, err.Error()))
 	}

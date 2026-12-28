@@ -129,6 +129,18 @@ func TestDamagedPageFallsBackToTheDefault(t *testing.T) {
 	}
 }
 
+// A restored backup can put a link to one of the server's secrets in a page's place.
+func TestLinkedPageIsNeverPublished(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link.html")
+	if err := os.Symlink(pageFile(t, "secret"), link); err != nil {
+		t.Fatal(err)
+	}
+	p := errorPageProxy(t, map[string]config.Website{"x.test": {Domain: "x.test", Offline: true, ErrorPage: link}})
+	if body := browse(p, "x.test").Body.String(); strings.Contains(body, "secret") || !strings.Contains(body, "temporarily unavailable") {
+		t.Fatalf("%.200s", body)
+	}
+}
+
 func TestUnchangedPageIsNotReadAgain(t *testing.T) {
 	domains := map[string]config.Website{"x.test": {Domain: "x.test", ErrorPage: pageFile(t, ownPage)}}
 	first := loadErrorPages(domains, nil)

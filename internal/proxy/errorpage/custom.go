@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"odac/internal/backup/plainfile"
 )
 
 // MaxPageBytes bounds a domain's own page. The proxy keeps every page in memory and sends
@@ -64,6 +66,21 @@ func ReadFile(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return checked(raw)
+}
+
+// ReadStored is ReadFile for a page in ODAC's own state. A restored backup decides what
+// lies there and visitors see what is read, so a symlink is refused: it would publish
+// whatever file of the server it names.
+func ReadStored(path string) (string, error) {
+	raw, err := plainfile.ReadSmall(path, MaxPageBytes)
+	if err != nil {
+		return "", err
+	}
+	return checked(raw)
+}
+
+func checked(raw []byte) (string, error) {
 	src := string(raw)
 	if err := Check(src); err != nil {
 		return "", err

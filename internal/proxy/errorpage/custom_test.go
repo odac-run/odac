@@ -48,6 +48,21 @@ func TestReadFileTakesOnlyAUsableRegularFile(t *testing.T) {
 	}
 }
 
+func TestReadStoredRefusesASymlink(t *testing.T) {
+	dir := t.TempDir()
+	path, link := filepath.Join(dir, "page.html"), filepath.Join(dir, "link.html")
+	os.WriteFile(path, []byte("secret"), 0o600)
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadStored(path); err != nil || got != "secret" {
+		t.Fatalf("%q, %v", got, err)
+	}
+	if got, err := ReadStored(link); err == nil {
+		t.Fatalf("read %q through a symlink", got)
+	}
+}
+
 func TestCustomPageIsFilledAndEscaped(t *testing.T) {
 	page := Parse("<p>{{status}}|{{ title }}|{{message}}|{{domain}}|{{request_id}}|{{other}}</p>")
 	rec := write(http.MethodGet, browserAccept, Timeout, Options{Page: page, Domain: `<b>"x"</b>`, RequestID: "id-1"})

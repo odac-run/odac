@@ -27,14 +27,14 @@ func loadErrorPages(domains map[string]config.Website, prev map[string]customPag
 		if site.ErrorPage == "" {
 			continue
 		}
-		file, err := os.Stat(site.ErrorPage)
+		file, err := os.Lstat(site.ErrorPage)
 		if err == nil {
 			if old, ok := prev[site.ErrorPage]; ok && sameFile(old.file, file) {
 				pages[site.ErrorPage] = old
 				continue
 			}
 			var src string
-			if src, err = errorpage.ReadFile(site.ErrorPage); err == nil {
+			if src, err = errorpage.ReadStored(site.ErrorPage); err == nil {
 				pages[site.ErrorPage] = customPage{file: file, template: errorpage.Parse(src)}
 				continue
 			}
