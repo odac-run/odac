@@ -184,6 +184,32 @@ func TestAFailedRestoreKeepsTheMountedFile(t *testing.T) {
 	noLeftovers(t, filepath.Dir(conf), s.pg)
 }
 
+// A file inside a volume that only a dump stands in for is in no directory's
+// snapshot, so it needs its own, and a restore must say it stays out.
+func TestAFileInsideADumpedVolumeIsStored(t *testing.T) {
+	s := newRestoreSetup(t)
+	conf := filepath.Join(s.pg, "pg.conf")
+	writeFile(t, conf, "v1", 0o644)
+	s.mount("db", conf, "/etc/pg.conf")
+	s.clock.Add(time.Hour)
+	rec := s.runNow(s.job("j2", "t1", 60, "db"))
+	s.set.mu.Lock()
+	s.set.jobs = nil
+	s.set.mu.Unlock()
+	if got := stored(s.harness, "t1", rec.Run, "file-etc-pg.conf"); rec.Status != StatusOK || string(got["pg.conf"]) != "v1" {
+		t.Fatalf("stored %v in %+v", got, rec)
+	}
+	s.clock.Add(time.Hour)
+	if _, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: rec.Run, Apps: []string{"db"}, Mode: RestoreInPlace}); err != nil {
+		t.Fatal(err)
+	}
+	res := s.wait()
+	if res.Status != StatusOK || !strings.Contains(strings.Join(res.Apps[0].Warnings, "\n"), "/etc/pg.conf lies in the directory") {
+		t.Fatalf("%+v", res)
+	}
+	noLeftovers(t, s.pg, filepath.Dir(s.pg))
+}
+
 func TestANewAppGetsTheMountedFile(t *testing.T) {
 	s, conf, run := fileRestore(t)
 	if _, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: run, Apps: []string{"db"}, Mode: RestoreNewApp}); err != nil {

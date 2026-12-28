@@ -1381,9 +1381,10 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 			}
 		}
 	}
-	used := map[string]bool{}
+	// All of them first: whether one lies in another is asked below, and every
+	// later lookup by host path (a dump's file, ClickHouse's parts) must find a
+	// volume under the same name.
 	for i, v := range ap.app.Volumes {
-		name := consistency.DirName(v.Container)
 		path := filepath.Clean(v.Host)
 		switch {
 		case root == "" || within(path, root):
@@ -1399,16 +1400,32 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 				path = filepath.Join(r, filepath.Base(path))
 			}
 		}
-		// Every later lookup by host path (a dump's file, ClickHouse's
-		// parts) must find this volume under the same name.
 		ap.app.Volumes[i].Host = path
+	}
+	used := map[string]bool{}
+	for i, v := range ap.app.Volumes {
+		name := consistency.DirName(v.Container)
+		path := v.Host
 		vj := &volumeJob{App: ap.name, Path: path, Root: root, source: name}
 		file := consistency.FileName(v.Container)
 		switch {
 		case ap.hasDir(file):
 			used[file] = true
-			if insideOther(path, ap.app.Volumes, i) {
+			restored, emptied := false, false
+			for _, o := range outerVolumes(path, ap.app.Volumes, i) {
+				if fresh[o.Container] {
+					emptied = true
+				} else if ap.hasDir(consistency.DirName(o.Container)) {
+					restored = true
+				}
+			}
+			if restored {
 				// The volume it lies in brings it back.
+				continue
+			}
+			if emptied {
+				// A database initializes only an empty directory.
+				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("%s lies in the directory the database is loaded into and is not restored", strings.TrimSuffix(v.Container, ":ro")))
 				continue
 			}
 			vj.File, vj.source = true, file
@@ -1461,14 +1478,15 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 	return nil
 }
 
-// insideOther reports whether p lies in a volume other than the i-th.
-func insideOther(p string, volumes []consistency.Volume, i int) bool {
+// outerVolumes are the volumes other than the i-th that p lies in.
+func outerVolumes(p string, volumes []consistency.Volume, i int) []consistency.Volume {
+	var out []consistency.Volume
 	for j, v := range volumes {
-		if j != i && v.Host != "" && within(p, filepath.Clean(v.Host)) && p != filepath.Clean(v.Host) {
-			return true
+		if host := filepath.Clean(v.Host); j != i && v.Host != "" && within(p, host) && p != host {
+			out = append(out, v)
 		}
 	}
-	return false
+	return out
 }
 
 func (ap *appPlan) hasDir(name string) bool {

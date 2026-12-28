@@ -297,7 +297,7 @@ func (m *Manager) plan(ctx context.Context, name, run string) (*consistency.Plan
 		plan.Warnings = append(plan.Warnings, consistency.Warning{Code: "missing_directory", Message: d.Container + " is not a directory or file this server can read"})
 	}
 	plan.Dirs = dirs
-	m.planFiles(run, plan, files)
+	m.planFiles(run, plan, outsideDirs(files, plan.Dirs))
 	if plan.Dump == nil && len(plan.Dirs) == 0 {
 		// Nothing to read, but the declaration's state (ClickHouse) is
 		// undone all the same.

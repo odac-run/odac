@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"odac/internal/backup/consistency"
@@ -52,8 +53,7 @@ func (m *Manager) mountedFile(host string) bool {
 }
 
 // splitFiles takes the volumes that are single files out of app, so its
-// plan is made of directories alone. A file inside another volume is
-// dropped: that volume's snapshot has it.
+// plan is made of directories alone.
 func (m *Manager) splitFiles(app *consistency.App) []consistency.Volume {
 	var files, rest []consistency.Volume
 	for _, v := range app.Volumes {
@@ -64,22 +64,18 @@ func (m *Manager) splitFiles(app *consistency.App) []consistency.Volume {
 		}
 	}
 	app.Volumes = rest
-	out := files[:0]
-	for _, f := range files {
-		if !insideVolume(f.Host, rest) {
-			out = append(out, f)
-		}
-	}
-	return out
+	return files
 }
 
-func insideVolume(p string, volumes []consistency.Volume) bool {
-	for _, v := range volumes {
-		if v.Host != "" && within(filepath.Clean(p), filepath.Clean(v.Host)) {
-			return true
-		}
-	}
-	return false
+// outsideDirs drops the files that lie in a directory the plan stores: its
+// snapshot has them. Being inside a volume is not enough, since a volume a dump
+// stands in for is not read.
+func outsideDirs(files []consistency.Volume, dirs []consistency.Dir) []consistency.Volume {
+	return slices.DeleteFunc(files, func(f consistency.Volume) bool {
+		return slices.ContainsFunc(dirs, func(d consistency.Dir) bool {
+			return within(filepath.Clean(f.Host), filepath.Clean(d.Path))
+		})
+	})
 }
 
 // planFiles copies an app's mounted files and adds them to its plan.
