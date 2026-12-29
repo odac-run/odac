@@ -678,10 +678,17 @@ func (h *harness) snapshot() SnapshotRecord {
 // snapRepo is the key of the snapshot repository in the fake runner.
 func (h *harness) snapRepo() string { return strings.TrimPrefix(snapshotRepo(h.base), "/") }
 
+// runNow runs a job and returns its record. A started manager may record its
+// own maintenance or a scheduled run of the job meanwhile; those are skipped.
 func (h *harness) runNow(j settings.JobView) RunRecord {
 	h.t.Helper()
-	h.m.runJob(context.Background(), runSpec{job: j, run: newRunID(h.clock.Now()), trigger: triggerSchedule, scheduled: h.clock.Now()})
-	return h.record()
+	run := newRunID(h.clock.Now())
+	h.m.runJob(context.Background(), runSpec{job: j, run: run, trigger: triggerSchedule, scheduled: h.clock.Now()})
+	for {
+		if rec := h.record(); rec.Run == run {
+			return rec
+		}
+	}
 }
 
 var errDocker = errors.New("Cannot connect to the Docker daemon")
