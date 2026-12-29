@@ -1,3 +1,94 @@
+### ⚡️ Performance Upgrades
+
+- **proxy:** parse error page templates in linear time
+
+### ✨ What's New
+
+- **app:** deploy apps from archives uploaded through the edge
+- **app:** install an app from a public Docker image
+- **app:** keep the live build when an uploaded version fails
+- **cli:** create an app from a Docker image
+- **dns:** check zone delegation against parent nameservers
+- **dns:** let each zone name its nameservers and choose their addresses
+- **domain:** let a domain use its own error page
+- **hub:** report the SMART health of physical disks
+- **proxy:** answer ODAC's own errors with a page and the right status
+- **proxy:** give the default error pages the ODAC design
+- **proxy:** recognize the domain of a stopped app
+- **report:** capture crashes of ODAC's own processes without user data
+- **report:** report failed app installs and ODAC updates by a closed reason
+- **report:** send error reports to ODAC Cloud once the owner agrees
+- **ssl:** add a reachability probe for ACME challenges
+- **ssl:** issue without www or mail when only they cannot be validated
+- **ssl:** keep failing orders under Let's Encrypt's rate limits
+- **ssl:** skip Let's Encrypt when a domain cannot be validated
+
+### 📚 Documentation
+
+- explain what hardware health reads and when it reports nothing
+- **proxy:** document error pages and the error-page commands
+- **readme:** describe the deployment flow in the dashboard demo
+- **readme:** describe the new dashboard demo in its alt text
+- **readme:** show the install and a deployment in short recordings
+- **report:** describe the installer's question, the dashboard setting and how long reports are kept
+- **ssl:** explain when certificates are requested and why they wait
+- **ssl:** name the case where required client certificates block HTTP-01
+- update the README for the open ODAC Cloud and supported platforms
+
+### 🛠️ Fixes & Improvements
+
+- **app:** bound the image inspect of port discovery and read the network mode once
+- **app:** find the port of images without a shell
+- **app:** log the low disk warning without a doubled percent sign
+- **appmgr:** back off when an installed app's image cannot be pulled
+- **appmgr:** clean up after a deploy whose app was deleted meanwhile
+- **appmgr:** close gaps in how failed deploys keep and drop their files
+- **appmgr:** close the state push under the StateWatch lock in Stop
+- **appmgr:** hold a new git app's processing lock inside the config write
+- **appmgr:** keep stored archives safe from the app's own container
+- **appmgr:** share the free disk space between uploads that run at once
+- **appmgr:** tell the proxy when a refused image stops an app
+- **backup:** copy mounted files without following links or waiting on a FIFO
+- **backup:** diagnose an empty ClickHouse freeze counter
+- **backup:** never remove an app's directory for a file job without names
+- **backup:** only restore a mounted file this server and the engine share
+- **backup:** reopen the directory after each batch in RemoveAllBelow
+- **backup:** show per-app outcomes in backup history
+- **backup:** start a new settle wait per deploy and bound smartctl's output
+- **backup:** store a mounted file whose volume only a dump covers
+- **backup:** store mounted files and wait for started apps to settle
+- **diskspace:** count in fragment-size blocks and refuse impossible sizes
+- **dns:** ask only public addresses of a parent zone's nameservers
+- **dns:** compare canonical addresses and bound the delegation check's lookups
+- **dns:** discard a delegation check that was overtaken or never ran
+- **dns:** do not judge a delegation by an address family the server cannot see
+- **dns:** do not report a zone's former nameserver names as foreign
+- **dns:** expect the server's address for dynamic nameserver records
+- **dns:** reach a parent zone over IPv6 on a server without IPv4
+- **docker:** end the container event stream when its message channel closes
+- **docker:** remove the anonymous volumes of backup containers
+- **docker:** report an app's current CPU load instead of its average since boot
+- **hub:** do not report a hot SAS disk as failing
+- **imageref:** refuse a doubled library/ prefix that named local images
+- **imageref:** refuse Quay links that name no image and an empty image prompt
+- **netutil:** refuse the remaining reserved and IPv4 embedding ranges
+- **proxy:** answer 403 when a client certificate ends before the app replies
+- **proxy:** answer ACME challenge tokens over HTTPS too
+- **proxy:** never read a stored error page through a symlink
+- **source:** bound the memory archive names may take while unpacking
+- **source:** refuse links that climb out past a missing directory
+- **ssl:** count cancelled orders toward the hourly order limit
+- **ssl:** refuse an early renew without probing or losing state
+- **ssl:** renew by the certificate's real lifetime
+- **ssl:** stop needless probes and name the address that failed
+- **watchdog:** keep child shutdown and reaping off slow config fsyncs
+
+
+
+---
+
+Powered by [⚡ ODAC](https://odac.run)
+
 ### ✨ What's New
 
 - add disk I/O and app health metrics
