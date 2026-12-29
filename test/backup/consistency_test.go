@@ -18,6 +18,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -83,8 +84,13 @@ func dockerCmd(t *testing.T, stdin io.Reader, args ...string) string {
 // start runs a database container and returns its name.
 func start(t *testing.T, image string, envs []string, cmd ...string) string {
 	t.Helper()
+	return startWithOptions(t, image, envs, nil, cmd...)
+}
+
+func startWithOptions(t *testing.T, image string, envs, options []string, cmd ...string) string {
+	t.Helper()
 	name := fmt.Sprintf("odac-dbtest-%d", time.Now().UnixNano())
-	args := []string{"run", "-d", "--name", name}
+	args := append([]string{"run", "-d", "--name", name}, options...)
 	for _, e := range envs {
 		args = append(args, "-e", e)
 	}
@@ -383,11 +389,28 @@ func TestMongo(t *testing.T) {
 	}
 }
 
+func startClickHouse(t *testing.T, image, password string) string {
+	t.Helper()
+	// Keep the fixture within the PID budget of shared test runners.
+	const config = `<clickhouse>
+    <background_schedule_pool_size>16</background_schedule_pool_size>
+    <background_buffer_flush_schedule_pool_size>4</background_buffer_flush_schedule_pool_size>
+    <background_message_broker_schedule_pool_size>4</background_message_broker_schedule_pool_size>
+    <background_distributed_schedule_pool_size>4</background_distributed_schedule_pool_size>
+</clickhouse>`
+	file := filepath.Join(t.TempDir(), "pools.xml")
+	if err := os.WriteFile(file, []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return startWithOptions(t, image, []string{"CLICKHOUSE_PASSWORD=" + password},
+		[]string{"--volume", file + ":/etc/clickhouse-server/config.d/pools.xml:ro"})
+}
+
 func TestClickHouse(t *testing.T) {
 	t.Parallel()
 	const image = "clickhouse/clickhouse-server:24.8"
 	e := setup(t, image)
-	db := start(t, image, []string{"CLICKHOUSE_PASSWORD=" + password})
+	db := startClickHouse(t, image, password)
 	query := func(c, pw, q string) (string, error) {
 		out, err := exec.Command("docker", "exec", c, "clickhouse-client", "--password", pw, "--multiquery", "--query", q).CombinedOutput()
 		return string(out), err
@@ -433,7 +456,7 @@ func TestClickHouse(t *testing.T) {
 		t.Fatalf("removed %q", removed)
 	}
 
-	fresh := start(t, image, []string{"CLICKHOUSE_PASSWORD=x"})
+	fresh := startClickHouse(t, image, "x")
 	waitFor(t, "fresh clickhouse", func() bool { _, err := query(fresh, "x", "SELECT 1"); return err == nil })
 	if res, err := query(fresh, "x", string(out)); err != nil {
 		t.Fatalf("replay: %v\n%s\n--- script\n%s", err, res, out)
@@ -447,4 +470,27 @@ func TestClickHouse(t *testing.T) {
 	if want := "2\nit's\n0\n0\n1\n"; got != want {
 		t.Fatalf("restored %q, want %q", got, want)
 	}
+}
+
+func TestClickHouseEmptyFreezeCounter(t *testing.T) {
+	t.Parallel()
+	const image = "clickhouse/clickhouse-server:24.8"
+	setup(t, image)
+	db := startClickHouse(t, image, password)
+	query := []string{"exec", db, "clickhouse-client", "--password", password, "--multiquery", "--query"}
+	waitFor(t, "clickhouse", func() bool {
+		return exec.Command("docker", append(query, "SELECT 1")...).Run() == nil
+	})
+	dockerCmd(t, nil, append(query, "CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id;"+
+		" INSERT INTO events VALUES (1); ALTER TABLE events FREEZE WITH NAME 'healthy'")...)
+	const shadow = "/var/lib/clickhouse/shadow"
+	dockerCmd(t, nil, "exec", db, "truncate", "-s", "0", shadow+"/increment.txt")
+
+	out, err := exec.Command("docker", append(query, "ALTER TABLE events FREEZE WITH NAME 'failed'")...).CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Code: 32.") ||
+		!strings.Contains(string(out), "increment.txt is empty") {
+		t.Fatalf("freeze: %v\n%s", err, out)
+	}
+	dockerCmd(t, nil, "exec", db, "test", "!", "-e", shadow+"/failed")
+	dockerCmd(t, nil, "exec", db, "test", "-d", shadow+"/healthy")
 }

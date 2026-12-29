@@ -128,6 +128,7 @@ func (h *AppHold) Stop() {
 	if stream != nil {
 		stream.end()
 	}
+	m.proxySync()
 }
 
 // Release ends the hold. With active the app runs afterwards (it is
@@ -145,6 +146,8 @@ func (h *AppHold) Release(active bool) error {
 	}
 	h.m.set(h.id, map[string]any{"active": true})
 	if h.m.isAppRunning(h.id) {
+		// Started while it was held, so the proxy last saw it inactive.
+		h.m.proxySync()
 		return nil
 	}
 	err := h.m.runHeld(h.id, nil)
@@ -175,6 +178,10 @@ func (m *Manager) SetAppActive(name string, active bool) bool {
 			ok = true
 		}
 	})
+	if ok {
+		// The pulse syncs only for an app it has to start.
+		m.proxySync()
+	}
 	return ok
 }
 
@@ -252,8 +259,10 @@ type RestoredApp struct {
 // which an app named source here is the one the definition describes: only
 // then are its config files copied, and only then may a link outside the
 // group stay, since on another server's run it would name whatever app has
-// that name here and hand it its secrets.
-func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) (*RestoredApp, error) {
+// that name here and hand it its secrets. stored says whether the run
+// holds the file mounted at a container path (nil: none): a config file
+// with no local copy is then kept for the restore to fill.
+func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string, stored func(container string) bool) (*RestoredApp, error) {
 	if !validAppName(name) {
 		return nil, fmt.Errorf("invalid app name %q", name)
 	}
@@ -266,6 +275,8 @@ func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, loc
 	case "container":
 	case "git":
 		return nil, errors.New("a git app is built from its repository: create it from there and restore its data in place")
+	case typeUpload:
+		return nil, errors.New("an uploaded app is built from its file: upload it again and restore its data in place")
 	default:
 		return nil, fmt.Errorf("an app of type %q cannot be restored as a new app", typ)
 	}
@@ -333,6 +344,11 @@ func (m *Manager) CreateRestoredApp(def map[string]any, source, name string, loc
 				// Only the copied app's own file, never another app's,
 				// and never through a symlink.
 				src, ok := ownConfigFile(appsPath, old, host)
+				if (!local || !ok) && stored != nil && stored(container) {
+					vm["host"] = filepath.Join(appDir, relocate(host, old, container))
+					kept = append(kept, vm)
+					continue
+				}
 				if !local || !ok {
 					drop("the config file %s, which is not on this server", container)
 					continue

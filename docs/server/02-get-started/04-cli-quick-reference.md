@@ -17,10 +17,18 @@ odac auth [-k|--key] <key>
 ```
 
 
+### Error Reports
+```bash
+odac report             # Show whether error reports are sent
+odac report on|off      # Turn them on or off
+odac report show        # Print the waiting and the last sent reports
+```
+
 ### Applications
 ```bash
 odac app api [-i|--id] <app> [--allow <actions>|--all|--off] # Grant API access
 odac app create [-n|--name] <name> [-u|--url] <gitUrl>  # Create app
+odac app create --image <image> [-n|--name] <name>       # Create app from a Docker image
 odac app delete [-i|--id] <app>                          # Delete app
 odac app device add [-a|--app] <app> [-d|--device] <path> # Connect device
 odac app device delete [-a|--app] <app> [-d|--device] <path> # Disconnect device
@@ -36,6 +44,8 @@ odac app restart [-i|--id] <app>                         # Restart app
 ```bash
 odac domain add [-d|--domain] <domain> [-a|--app] <appId>  # Add domain
 odac domain delete [-d|--domain] <domain>                    # Delete domain
+odac domain error-page set [-d|--domain] <domain> [-f|--file] <html> # Use your own error page
+odac domain error-page show|reset [-d|--domain] <domain>     # Print it or go back to the default
 odac domain list [-a|--app] <appId>                          # List domains
 ```
 

@@ -123,12 +123,14 @@ func (w *StateWatch) Start() {
 
 // Stop ends the event subscription, waits for its reader and drops a pending
 // push: the incoming server sends app.list itself when its Hub connects.
+// The push is closed under w.mu, as Start opens it, so a Start that runs
+// while this Stop waits for the reader keeps its window open.
 func (w *StateWatch) Stop() {
 	w.mu.Lock()
 	cancel, done := w.cancel, w.done
 	w.cancel, w.done = nil, nil
-	w.mu.Unlock()
 	w.m.push.stop()
+	w.mu.Unlock()
 	if cancel != nil {
 		cancel()
 		<-done

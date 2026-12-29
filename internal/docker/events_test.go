@@ -202,6 +202,31 @@ func TestWatchContainersFirstStreamNoResync(t *testing.T) {
 	}
 }
 
+// A closed message channel ends the stream like an error does: it is
+// reopened after a backoff instead of spinning on zero messages.
+func TestWatchContainersClosedMessagesEndTheStream(t *testing.T) {
+	f := newFakeAPI()
+	closed := newFakeEventStream()
+	close(closed.msgs)
+	f.eventStreams = []fakeEventStream{closed}
+	h := &eventHarness{f: f}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.watch().run(ctx, h.fn)
+	}()
+	waitUntil(t, "reopen after the close", func() bool { return f.eventCalls() == 2 })
+	cancel()
+	<-done
+	if got := h.events(); len(got) != 0 {
+		t.Errorf("events = %+v, want none", got)
+	}
+	if got := h.waited(); len(got) != 1 || got[0] != time.Second {
+		t.Errorf("waits = %v, want one backoff of 1s", got)
+	}
+}
+
 // An engine that was unavailable at construction is never subscribed to.
 func TestWatchContainersUnavailable(t *testing.T) {
 	f := newFakeAPI()

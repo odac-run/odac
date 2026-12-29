@@ -13,7 +13,7 @@ odac backup job create --name media --target nas --apps photos --every 1d --max-
 |---|---|---|
 | `--target` | The target the job writes to. It cannot change later. | (required) |
 | `--apps a,b` / `--all` | The apps to back up. `--all` also covers apps added later; a fixed list would silently leave a new app out. | (one is required) |
-| `--server` | Also back up ODAC's own state: config, certificates (including the DKIM and mTLS CA keys), databases, mail. | off |
+| `--server` | Also back up ODAC's own state: config, certificates (including the DKIM and mTLS CA keys), databases, mail, and your own error pages. | off |
 | `--every` | How often: `15m` to `31d`. | `1d` |
 | `--density` | How densely old backups are kept: `low`, `normal`, `high` or a number. | `normal` |
 | `--max-age` | Days after which backups go, whatever the density. | none |
@@ -28,7 +28,9 @@ odac backup job create --name media --target nas --apps photos --every 1d --max-
 - A failed run is retried after 5 minutes, 15 minutes, 1 hour and 4 hours, but never later than the job's next regular slot.
 - Missed slots (the server was down) are not made up one by one: the next run is the next slot on the job's own clock.
 
-**Deploys come first.** A dump holds a transaction open, and a migration waiting behind it would queue every query behind it. When an app, or an app linked to it, starts deploying, its dump is cancelled; the rest of the run goes on, and that app is backed up under the same run once the deploy has been idle for two minutes. `odac backup status` shows such apps as waiting.
+**Deploys come first.** A dump holds a transaction open, and a migration waiting behind it would queue every query behind it. When an app, or an app linked to it, starts deploying, its dump is cancelled; the rest of the run goes on, and that app is backed up under the same run once the deploy has been idle for two minutes. `odac backup status` shows such apps as waiting, and the run is recorded as partial until then.
+
+A run that comes due, or that you ask for, within two minutes after one of its apps with data was started, restarted or deployed waits for those two minutes to pass, so it stores every app in one go. It waits four minutes at most, and a deploy that is still running does not hold back the job's other apps.
 
 **A database is not dumped twice.** When another job, or a snapshot, dumped the same app within the last 15 minutes (or a quarter of the job's interval, if shorter), the stored dump is read back instead, and the backup carries the same consistency label. A dump taken before the app, or an app linked to it, was last deployed or restored in place, or before ODAC last started, is never read back, since a migration or a restore may have replaced its data. ClickHouse is always read afresh.
 

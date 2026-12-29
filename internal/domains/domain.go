@@ -33,6 +33,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"odac/internal/api"
@@ -45,13 +46,15 @@ import (
 
 var __ = lang.T
 
-// DNSService is what Domain/SSL borrow from the DNS service: record CRUD and
-// the detected address set (Node reads all three off Odac.server('DNS')).
+// DNSService is what Domain/SSL borrow from the DNS service: record CRUD, the
+// detected address set, and SyncConfig for a caller that must know its records
+// are being served before it goes on (Record and Delete push in the background).
 // *dataplane.DNS implements it.
 type DNSService interface {
 	Record(args ...map[string]any)
 	Delete(args ...map[string]any)
 	IPInfo() (ipv4, ipv6 []dataplane.IPEntry, primary string)
+	SyncConfig()
 }
 
 // ProxyService is the proxy surface: config sync after domain changes and
@@ -90,6 +93,7 @@ type Domain struct {
 	proxy      ProxyService
 	mail       MailService
 	clientAuth ClientAuthPruner
+	pages      sync.Mutex // keeps a record's errorPage mark and its file together
 }
 
 // NewDomain wires the manager. baseDir-derived paths come from cfg.
@@ -510,10 +514,13 @@ func (d *Domain) Delete(caller api.Caller, domainArg any, skipSync bool) api.Res
 			}
 		}
 
+		d.pages.Lock()
 		d.cfg.Mutate(func() {
 			delete(d.domainsLocked(false), domain)
 			d.cfg.Touch("domains")
 		})
+		d.removeErrorPage(domain)
+		d.pages.Unlock()
 		if d.clientAuth != nil {
 			d.clientAuth.Prune()
 		}

@@ -30,6 +30,21 @@ An engine is recognized from the recipe's declaration first, then from the image
 
 **Credentials** are read from the app's environment and reach the dump tool only on its standard input, never on its command line or in its environment, which `docker inspect` and `ps` would show. A PostgreSQL password that exists only in a file (`POSTGRES_PASSWORD_FILE`) cannot be read, and that database is backed up as files with a warning.
 
+### ClickHouse FREEZE Counter
+
+Some ClickHouse versions fail to freeze MergeTree parts when the server's `shadow/increment.txt` is empty. ODAC marks the ClickHouse backup or snapshot as failed. For this failure, ClickHouse reports `ATTEMPT_TO_READ_AFTER_EOF` (code 32) and says that the file ending in `shadow/increment.txt` is empty. The error identifies its path inside the container.
+
+Check `odac backup history` for the status and error of each application in a partial run. Applications marked `ok` completed their copy. Use `odac backup points` to see which copies are available to restore. For a failed manual snapshot, use `odac snapshot history --app <app>` to see the error. A failed snapshot creates no restore point.
+
+For an affected version, repair the counter during a maintenance window:
+
+1. Identify the volume holding the counter and all disks the server uses for frozen parts. Stop every ClickHouse process that can write to those locations and keep it stopped during the repair.
+2. Verify the counter is an empty regular file at the reported location, using the actual volume and checking that the path has no symbolic links. Preserve the empty file and its metadata for rollback. Keep all existing shadow directories.
+3. Find the largest existing numeric backup directory name under `shadow/` across the relevant disks. Restore the last known good counter value if it is at least that large, or use the largest verified numeric name. Use zero as the lower bound only after verifying that no numeric backup exists. If any disk cannot be inspected or the server has too few remaining signed 64-bit counter values for the new backup, stop and contact your ClickHouse support provider.
+4. Write the verified counter value as a decimal integer followed by a newline, preserving the file owner and permissions. Restart ClickHouse and rerun the failed operation. Check that it produced a new restore point.
+
+For a server with the upstream repair, ClickHouse handles the empty counter through its own FREEZE implementation. See [ClickHouse issue #105719](https://github.com/ClickHouse/ClickHouse/issues/105719) for the affected behavior and fix status.
+
 ### Declaring an Engine or a Hook
 An app whose image name is not recognized, or one with its own storage engine, can say how to read it in its recipe's `backup` member:
 
@@ -55,3 +70,9 @@ A hook runs in the app's image, network namespace and environment, as an argumen
 
 ### Resource Limits
 Each helper has its own CPU quota, memory limit (no swap past it), low CPU and I/O weight and a process limit, derived from the host: by default a quarter of memory (512 MiB to 2 GiB) and half the cores for the backup helper, an eighth of memory (256 MiB to 1 GiB) and one core for a dump. Dumps are read at 64 MiB/s at most; a slow reader slows the database's sending and so its load. Pausing an app is never used.
+
+### Mounted Files
+
+A volume that is a single file, such as a configuration file mounted over the image's own, is stored as a source of its own (`file-...`) with its owner, mode and time. An in-place restore puts it back together with the data, and a restore as a new app gives the new app its own copy. Configuration files a recipe created are stored too, so an app that was deleted comes back with them.
+
+Not stored, with a warning in the run: a file larger than 64 MiB (mount its directory instead), a symlink, and, when ODAC runs in a container, a file outside ODAC's own data directory. A file inside another volume of the same app is part of that volume.

@@ -70,6 +70,10 @@ const tmpfsSize = "rw,noexec,nosuid,nodev,size=64m"
 // stderrTail is how much of a container's stderr is kept for its error.
 const stderrTail = 4 << 10
 
+// HelperStderrTail is how much of odac-backup's own stderr is kept. A Go trace says why it
+// died in its first lines, and 4 KiB can cut them off.
+const HelperStderrTail = 64 << 10
+
 // Limits are a backup container's resources. Memory and PidsLimit are
 // required: a helper or dump without them could take the host down with
 // it, which is the failure the separate container exists to contain.
@@ -461,7 +465,7 @@ func (c *Client) StartHelper(ctx context.Context, spec HelperSpec) (*Helper, err
 		LogConfig:      logCfg,
 		Resources:      spec.Limits.resources(),
 	}
-	h, err := c.startAttached(ctx, cfg, host, name, true, nil)
+	h, err := c.startAttached(ctx, cfg, host, name, true, NewStderrTail(HelperStderrTail))
 	if err != nil {
 		c.removeVolume(vol)
 		return nil, fmt.Errorf("backup helper: %w", err)
@@ -634,10 +638,13 @@ func (c *Client) createAttached(ctx context.Context, cfg *container.Config, host
 	return a, nil
 }
 
+// removeContainer takes the container's anonymous volumes with it: the
+// engine creates one per VOLUME of the image that no mount covers, which
+// ODAC's own image and most database images have. Named volumes stay.
 func (c *Client) removeContainer(id string) {
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !cerrdefs.IsNotFound(err) {
 		c.log.Error("Failed to remove backup container %s: %s", id, err.Error())
 	}
 }

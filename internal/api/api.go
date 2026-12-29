@@ -45,6 +45,7 @@ import (
 
 	"odac/internal/config"
 	"odac/internal/logx"
+	"odac/internal/report"
 	"odac/internal/rundir"
 )
 
@@ -216,6 +217,13 @@ func (s *Server) HostSocketDir() string {
 // the host's network namespace reaches every loopback service and, as root,
 // can join the proxy's SO_REUSEPORT groups on :80 and :443.
 //
+// domain.errorpage.* work on any domain, and set replaces what visitors of another
+// app's site see while that app is down.
+//
+// app.source.fetch writes a file of the sender's choice to the apps' disk and
+// is the Cloud's half of an upload. It is not registered here at all; the entry
+// keeps it closed should that change.
+//
 // app.create is grantable because Manager.Create narrows it by Caller: a
 // container an app creates may bind only named volumes inside its own app
 // directory (appBindRefusal).
@@ -235,6 +243,10 @@ var appDeniedActions = map[string]bool{
 	"app.api":                true,
 	"app.device.add":         true,
 	"app.network":            true,
+	"app.source.fetch":       true,
+	"domain.errorpage.reset": true,
+	"domain.errorpage.set":   true,
+	"domain.errorpage.show":  true,
 	"domain.mtls.set":        true,
 	"domain.mtls.cert.scope": true,
 	"domain.mtls.ca.import":  true,
@@ -246,8 +258,9 @@ var appDeniedActions = map[string]bool{
 // bind-mounts a host path into a helper (host root), a restore overwrites
 // another app's data, a key opens every backup on its target, and a snapshot
 // is the same data and the same restore. No handler there narrows by caller,
-// so none of it is safe to grant.
-var appDeniedNamespaces = []string{"backup.", "snapshot."}
+// so none of it is safe to grant. Error reports are closed because their consent
+// is the owner's alone.
+var appDeniedNamespaces = []string{"backup.", "report.", "snapshot."}
 
 // AppMayCall reports whether an app token is ever allowed to call an action.
 // Grant-time validation uses it too, but the authoritative check is the one
@@ -734,6 +747,7 @@ func (s *Server) handleRequest(c *apiConn, id string, raw json.RawMessage) bool 
 func runHandler(h Handler, args Args, progress Progress) (result *Result, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			err = fmt.Errorf("%v", r)
 		}
 	}()

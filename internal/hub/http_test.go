@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -138,6 +140,10 @@ func TestCallConnectionRefused(t *testing.T) {
 	_, terr := fx.h.call("auth", map[string]any{})
 	if terr == nil || !terr.isErrorObject {
 		t.Fatalf("thrown = %+v", terr)
+	}
+	// What a failed install is reported as depends on it.
+	if transport := net.Error(nil); !errors.As(error(terr), &transport) {
+		t.Error("the transport's error is not in the chain")
 	}
 	if terr.message != "Connection refused at http://127.0.0.1:9/auth" {
 		t.Fatalf("message = %q", terr.message)

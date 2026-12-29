@@ -22,6 +22,7 @@ import (
 	"odac/internal/mtls"
 	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
+	"odac/internal/proxy/errorpage"
 )
 
 // maxCertVerdicts bounds each generation of the verdict cache: in optional mode
@@ -739,6 +740,11 @@ type liveClientAuth struct {
 	host   string
 }
 
+// errClientAuthEnded is why a request's context ended when its certificate was
+// revoked, rescoped or expired while it ran. The client is still there and needs
+// an answer, unlike after a plain cancellation.
+var errClientAuthEnded = errors.New("the client certificate no longer opens this host")
+
 // gateClientAuth enforces the policy of the host a request names. It returns the
 // request to continue with and a release function, or handled=true when it has
 // already answered. It must run before the caches and early hints, which key by
@@ -776,7 +782,12 @@ func (p *Proxy) gateClientAuth(w http.ResponseWriter, r *http.Request, host stri
 	if deny != 0 {
 		debugLog("[mTLS] Denied %s with %d (status: %s)", host, deny, state.verify)
 		p.setEdgeHeaders(w.Header(), r)
-		http.Error(w, http.StatusText(deny), deny)
+		if deny == http.StatusForbidden {
+			p.writeError(w, r, host, site, errorpage.CertificateRequired, errorpage.Options{})
+		} else {
+			// 421 and 425 are instructions to the browser, which retries on its own.
+			http.Error(w, http.StatusText(deny), deny)
+		}
 		return r, release, true
 	}
 
@@ -784,14 +795,16 @@ func (p *Proxy) gateClientAuth(w http.ResponseWriter, r *http.Request, host stri
 		return r, release, false
 	}
 
-	ctx, cancel := context.WithDeadline(r.Context(), state.until)
-	live := &liveClientAuth{cancel: cancel, conn: r.TLS, domain: rec.domain, host: host}
+	revocable, revoke := context.WithCancelCause(r.Context())
+	ctx, cancel := context.WithDeadlineCause(revocable, state.until, errClientAuthEnded)
+	live := &liveClientAuth{cancel: func() { revoke(errClientAuthEnded) }, conn: r.TLS, domain: rec.domain, host: host}
 	p.trackLive(t, live, time.Now())
 	release = func() {
 		p.liveAuthMu.Lock()
 		delete(p.liveAuth, live)
 		p.liveAuthMu.Unlock()
 		cancel()
+		revoke(nil)
 	}
 	return r.WithContext(ctx), release, false
 }

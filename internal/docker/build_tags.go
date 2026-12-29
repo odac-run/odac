@@ -9,6 +9,8 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/client"
+
+	"odac/internal/diskspace"
 )
 
 // imageListTimeout bounds one image list. It is longer than probeTimeout
@@ -95,7 +97,7 @@ func (c *Client) DataRootSpace() (free, total uint64, ok bool) {
 		return 0, 0, false
 	}
 	for _, view := range dataRootViews {
-		if free, total, ok := statfsBytes(filepath.Join(view, root)); ok && total > 0 {
+		if free, total, ok := diskspace.Of(filepath.Join(view, root)); ok && total > 0 {
 			return free, total, true
 		}
 	}

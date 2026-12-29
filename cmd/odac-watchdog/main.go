@@ -12,10 +12,14 @@ import (
 	"runtime"
 
 	"odac/internal/config"
+	"odac/internal/report"
 	"odac/internal/watchdog"
 )
 
 func main() {
+	if err := report.Capture(report.Watchdog); err != nil {
+		fmt.Fprintln(os.Stderr, "Crash reports are unavailable:", err)
+	}
 	cfg, err := config.Open(config.DefaultBaseDir())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Failed to load config:", err)

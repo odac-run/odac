@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"odac/internal/config"
+	"odac/internal/report"
 )
 
 const (
@@ -29,6 +30,9 @@ const (
 	// exit on SIGTERM before killing it. It fits inside Docker's default
 	// 10s stop timeout with room for the server's own shutdown bound.
 	stopGrace = 5 * time.Second
+	// killWait caps how long stopChild waits for the killed child to be
+	// reaped and its pipes drained before shutdown proceeds.
+	killWait = time.Second
 
 	// Logs are appended incrementally; once a buffer passes maxLines its file
 	// is rewritten down to the last trimLines, then appending resumes.
@@ -108,8 +112,10 @@ type Watchdog struct {
 	stopping  bool
 	stopGrace time.Duration
 
-	// Test seam; production value is stopSupervised.
-	reap func(pid int)
+	// Test seams; production values are stopSupervised, cfg.SaveDirty and report.Exited.
+	reap    func(pid int)
+	savePID func()
+	onExit  func(pid int, state *os.ProcessState)
 }
 
 // New creates a watchdog that runs serverCmd (argv form) as its supervised
@@ -128,7 +134,9 @@ func New(cfg *config.Store, serverCmd []string) *Watchdog {
 		errS:      stream{flushed: -1},
 		logName:   logName,
 		reap:      stopSupervised,
+		savePID:   func() { cfg.SaveDirty() },
 		stopGrace: stopGrace,
+		onExit:    func(pid int, st *os.ProcessState) { report.Exited(report.Server, pid, st) },
 	}
 }
 
@@ -189,6 +197,9 @@ func (w *Watchdog) registerCrash(now time.Time) bool {
 // runServerOnce performs startup checks, spawns the server, streams its
 // output into the log buffers and waits for it to exit.
 func (w *Watchdog) runServerOnce() (int, error) {
+	if w.isStopping() {
+		return -1, nil
+	}
 	w.startupChecks()
 
 	if err := os.MkdirAll(w.logDir, 0o755); err != nil {
@@ -219,10 +230,27 @@ func (w *Watchdog) runServerOnce() (int, error) {
 	w.child, w.childDone = cmd.Process, done
 	w.childMu.Unlock()
 
-	if srv := w.cfg.Map("server"); srv != nil {
-		srv["pid"] = cmd.Process.Pid
-		w.cfg.Touch("server")
-		w.cfg.SaveDirty()
+	// Persist the child PID off the wait path so a slow fsync cannot stall
+	// pipe reads, cmd.Wait or stopChild's grace window.
+	var saveDone chan struct{}
+	var hasServer bool
+	w.cfg.Mutate(func() {
+		if srv := w.cfg.Map("server"); srv != nil {
+			srv["pid"] = cmd.Process.Pid
+			w.cfg.Touch("server")
+			hasServer = true
+		}
+	})
+	if hasServer {
+		saveDone = make(chan struct{})
+		save := w.savePID
+		if save == nil {
+			save = func() { w.cfg.SaveDirty() }
+		}
+		go func() {
+			defer close(saveDone)
+			save()
+		}()
 	}
 
 	fmt.Printf("Watchdog process started with PID: %d\n", os.Getpid())
@@ -237,8 +265,15 @@ func (w *Watchdog) runServerOnce() (int, error) {
 	waitErr := cmd.Wait()
 	w.childMu.Lock()
 	w.child, w.childDone = nil, nil
+	unasked := !w.stopping
 	w.childMu.Unlock()
 	close(done)
+	if unasked {
+		w.onExit(cmd.Process.Pid, cmd.ProcessState)
+	}
+	if saveDone != nil {
+		<-saveDone
+	}
 
 	if waitErr == nil {
 		return 0, nil
@@ -292,8 +327,8 @@ func (w *Watchdog) consume(r io.Reader, isErr bool) {
 }
 
 // startupChecks kills stale supervised processes recorded in config, records
-// this watchdog's identity and force-persists, then waits 1s (which doubles
-// as the restart backoff, matching Node).
+// this watchdog's identity and persists the server module, then waits 1s
+// (which doubles as the restart backoff, matching Node).
 //
 // Node also walked config.websites here, but no module file ever persists
 // that key, so a fresh process can never observe it — dropped as dead code.
@@ -334,7 +369,7 @@ func (w *Watchdog) startupChecks() {
 	srv["watchdog"] = os.Getpid()
 	srv["started"] = time.Now().UnixMilli()
 	w.cfg.Touch("server")
-	if err := w.cfg.ForceSave(); err != nil {
+	if err := w.cfg.SaveDirty(); err != nil {
 		fmt.Fprintln(os.Stderr, "Error during startup checks:", err)
 	}
 	time.Sleep(time.Second)
@@ -384,6 +419,10 @@ func (w *Watchdog) stopChild() {
 	case <-done:
 	case <-time.After(w.stopGrace):
 		child.Kill()
+		select {
+		case <-done:
+		case <-time.After(killWait):
+		}
 	}
 }
 

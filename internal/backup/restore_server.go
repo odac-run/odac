@@ -142,8 +142,9 @@ func (m *Manager) StageServerRestore(ctx context.Context, req ServerRestoreReque
 	return sr, nil
 }
 
-// serverDirNames are the directories of ODAC's state a backup takes.
-var serverDirNames = []string{"config", "cert", "db", "mail"}
+// serverDirNames are the directories of ODAC's state a backup takes. The domain
+// records in config name the files in error-pages (errorpage.Dir).
+var serverDirNames = []string{"config", "cert", "db", "error-pages", "mail"}
 
 // PendingServerRestore returns the staged restore of ODAC's state, if any.
 func PendingServerRestore(base string) (*ServerRestore, error) {

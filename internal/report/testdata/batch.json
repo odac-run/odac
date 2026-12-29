@@ -1,0 +1,88 @@
+{
+  "batch": {
+    "body": "H4sIAAAAAAAA/8SST2/aQBDFv0r1ToBWCxiHtHvspUVNpUhJT1WEFnsCK5ZZa/8goojvXq1xMc2FXqL4YHvGM896v7ev2ENNBTw1zscA9fsVW8M1FCqvwwYClds1jokjFBrvDi8QiC8NQYGNXTbOcCQPgRB1tW0VnhNXUHC1rsbtV9Z23O6e7nIwus/PoXwgv6fvj4/3EHg2lv7+Q64dBKxhgpoWR3HWZIrjTYyNHIwqxzyUISv0223pL9eLyZeb41P2kbKHWR71IUJNb2+LWTErJvkSsLpvzj93zT35YBxDoZA3soCAC1BZOR3aYtlPpFXimD4VpZyUENC+2kBB+928RHbQcaWDiW+w1hx6qFtjLdXtRJ3rh8W3H4u7O5wdTP/Hwbn5Dg4Mh6itfWPiRL73sUrG1svO7ZWzoZtmt/ZyMPqpWa/JD2XlSUf6moyNfbhZMv6T7bS8iPbDwaSm1pGucPEu57tcZSBXwZwUM5lfp7ehpANVKdKCuVXt0HTdSzizcv7xcJ6OfwIAAP//1nTRCWMEAAA=",
+    "enc": "gzip",
+    "id": "EXAMPLEBATCHID234567ABCDEF",
+    "v": 1
+  },
+  "decoded": {
+    "v": 1,
+    "reports": [
+      {
+        "kind": "crash",
+        "component": "proxy",
+        "type": "nil_pointer",
+        "stack": [
+          {
+            "func": "odac/internal/proxy/proxy.(*Proxy).ServeHTTP",
+            "file": "proxy.go",
+            "line": 12
+          },
+          {
+            "func": "net/http.(*conn).serve",
+            "file": "server.go",
+            "line": 2095
+          }
+        ],
+        "count": 3,
+        "first": 1772323200000,
+        "last": 1772326800000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      },
+      {
+        "kind": "exit",
+        "component": "dns",
+        "type": "killed",
+        "code": "SIGKILL",
+        "count": 1,
+        "first": 1772323200000,
+        "last": 1772323200000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      },
+      {
+        "kind": "install",
+        "component": "server",
+        "type": "build_exit",
+        "stack": [
+          {
+            "func": "odac/internal/appmgr.(*Manager).createBuilt",
+            "file": "built.go",
+            "line": 214
+          }
+        ],
+        "count": 1,
+        "first": 1772323200000,
+        "last": 1772323200000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      },
+      {
+        "kind": "update",
+        "component": "server",
+        "type": "rolled_back",
+        "stack": [
+          {
+            "func": "odac/internal/updater.(*Updater).executeInner",
+            "file": "execute.go",
+            "line": 346
+          }
+        ],
+        "count": 1,
+        "first": 1772323200000,
+        "last": 1772323200000,
+        "version": "2.5.2",
+        "os": "linux",
+        "os_version": "ubuntu 24.04",
+        "arch": "arm64"
+      }
+    ]
+  }
+}

@@ -588,7 +588,12 @@ func TestEnsureImagePullErrorEvent(t *testing.T) {
 	f := newFakeAPI()
 	f.pullBodies["bad:1"] = `{"error":"manifest unknown"}` + "\n"
 	c := newTestClient(t, f)
-	if err := c.EnsureImage("bad:1", nil); err == nil || !strings.Contains(err.Error(), "manifest unknown") {
+	err := c.EnsureImage("bad:1", nil)
+	var pull *PullError
+	if !errors.As(err, &pull) || pull.Reason != ImageNotFound {
+		t.Errorf("err = %#v, want a PullError", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -928,6 +933,49 @@ func TestGetStatsDecodesBody(t *testing.T) {
 	}
 }
 
+// The engine leaves precpu_stats empty on a one-shot read, so the percentage
+// must come from ODAC's own previous read and never from the counters alone.
+func TestGetStatsCPUFromPreviousRead(t *testing.T) {
+	read := func(id string, cpu, system uint64) string {
+		body, _ := json.Marshal(map[string]any{
+			"id":        id,
+			"cpu_stats": map[string]any{"cpu_usage": map[string]any{"total_usage": cpu}, "system_cpu_usage": system, "online_cpus": 4},
+		})
+		return string(body)
+	}
+	f := newFakeAPI()
+	c := newTestClient(t, f)
+	check := func(what string, want float64, reads ...string) {
+		t.Helper()
+		f.statsQueue = reads
+		s := c.GetStats("web", 1)
+		if s == nil || s.CPUPercent != want {
+			t.Errorf("%s: stats = %+v, want cpu %v", what, s, want)
+		}
+		if len(f.statsQueue) != 0 {
+			t.Errorf("%s: %d reads left over", what, len(f.statsQueue))
+		}
+	}
+	age := func(d time.Duration) {
+		s := c.cpuSamples["web"]
+		s.at = time.Now().Add(-d)
+		c.cpuSamples["web"] = s
+	}
+
+	check("first call reads twice", 100, read("a", 5000, 1000000), read("a", 5250, 1001000))
+	check("too soon repeats", 100, read("a", 5250, 1001001))
+	age(time.Second)
+	check("next call reads once", 40, read("a", 5350, 1002000))
+	age(time.Second)
+	check("idle", 0, read("a", 5350, 1003000))
+	age(time.Second)
+	check("restarted", 200, read("a", 10, 1004000), read("a", 510, 1005000))
+	age(time.Second)
+	check("recreated", 20, read("b", 9000, 1006000), read("b", 9050, 1007000))
+	age(cpuSampleMax + time.Minute)
+	check("stale baseline", 60, read("b", 9900, 2000000), read("b", 10050, 2001000))
+}
+
 func TestGetIPPrefersOdacNetwork(t *testing.T) {
 	f := newFakeAPI()
 	f.inspects["web"] = container.InspectResponse{
@@ -998,10 +1046,10 @@ func TestGetImageExposedPorts(t *testing.T) {
 	f := newFakeAPI()
 	c := newTestClient(t, f)
 	f.images["img"] = image.InspectResponse{
-		Config: exposedConfig("3000/tcp", "53/udp", "bogus/tcp"),
+		Config: exposedConfig("9000/tcp", "443/tcp", "3000/tcp", "80/tcp", "53/udp", "bogus/tcp", "0/tcp", "70000/tcp", "1.5/tcp"),
 	}
 	got := c.GetImageExposedPorts("img")
-	if !reflect.DeepEqual(got, []int{3000, 53}) {
+	if !reflect.DeepEqual(got, []int{80, 3000, 443, 9000}) {
 		t.Errorf("exposed = %v", got)
 	}
 	if got := c.GetImageExposedPorts("none"); len(got) != 0 {

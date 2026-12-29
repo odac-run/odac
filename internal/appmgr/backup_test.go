@@ -48,7 +48,7 @@ func TestBackupApp(t *testing.T) {
 		fx.m.apps = fx.m.loadAppsFromConfig()
 	})
 	a, ok := fx.m.BackupApp("db")
-	if !ok || a.Container != "db" || a.Image != "postgres:17" || a.Spec == nil || a.Spec.Engine != "postgres" || len(a.Volumes) != 1 || a.Volumes[0].Container != "/var/lib/postgresql" {
+	if !ok || a.Container != "db" || a.Image != "postgres:17" || a.Spec == nil || a.Spec.Engine != "postgres" || len(a.Volumes) != 2 || a.Volumes[0].Container != "/var/lib/postgresql" || a.Volumes[1].Container != "/etc/pg.conf" {
 		t.Fatalf("got %+v", a)
 	}
 	if _, ok := fx.m.BackupApp("nope"); ok {
@@ -78,6 +78,29 @@ func TestProcessingLockIsReportedAsADeploy(t *testing.T) {
 		t.Fatal("processing lock")
 	}
 	fx.m.unlockProcessing(1)
+	fx.m.unlockProcessing(1)
+	if strings.Join(w.events, ",") != "start web,end web" {
+		t.Fatalf("events %v", w.events)
+	}
+}
+
+// A new record is held from inside the config write lock, so it is never
+// visible unheld, and reported as a deploy once that lock is released.
+func TestReservedProcessingHoldsANewRecord(t *testing.T) {
+	fx := newFixture(t, []any{})
+	fx.cfg.Mutate(func() { fx.m.apps = fx.m.loadAppsFromConfig() })
+	w := &deployLog{}
+	fx.m.SetDeployWatcher(w)
+	held := false
+	fx.cfg.Mutate(func() {
+		if held = fx.m.reserveProcessing(1); held {
+			fx.m.apps = append(fx.m.apps, map[string]any{"id": float64(1), "name": "web"})
+		}
+	})
+	if !held || fx.m.tryLockProcessing(1) || fx.m.reserveProcessing(1) {
+		t.Fatal("the new record was not held")
+	}
+	fx.m.reportHeld(1)
 	fx.m.unlockProcessing(1)
 	if strings.Join(w.events, ",") != "start web,end web" {
 		t.Fatalf("events %v", w.events)

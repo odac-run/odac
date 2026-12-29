@@ -17,6 +17,7 @@ import (
 	"odac/internal/backup/proto"
 	"odac/internal/backup/settings"
 	"odac/internal/docker"
+	"odac/internal/proxy/errorpage"
 )
 
 // fakeControl plays the app manager for restores.
@@ -106,7 +107,7 @@ func (c *fakeControl) AppsDir() string {
 	return filepath.Join(c.h.base, "apps")
 }
 
-func (c *fakeControl) CreateRestoredApp(def map[string]any, old, name string, local bool, renames map[string]string, group string) ([]string, error) {
+func (c *fakeControl) CreateRestoredApp(def map[string]any, old, name string, local bool, renames map[string]string, group string, stored func(string) bool) ([]string, error) {
 	src, ok := c.h.apps.BackupApp(old)
 	if !ok {
 		vols, _ := def["volumes"].([]any)
@@ -677,6 +678,40 @@ func TestServerRestoreStagesAndApplies(t *testing.T) {
 	h.app("web")
 	if _, err := h.m.StageServerRestore(context.Background(), ServerRestoreRequest{Target: "t1", Run: rec.Run}); err == nil {
 		t.Fatal("a server with apps took a server restore")
+	}
+}
+
+// A domain's own error page is ODAC's state too: a restored record that names one must
+// find its file.
+func TestServerRestoreBringsErrorPagesBack(t *testing.T) {
+	if !slices.Contains(serverDirNames, errorpage.Dir) {
+		t.Fatalf("%s is not among %v", errorpage.Dir, serverDirNames)
+	}
+	h := newHarness(t)
+	newControl(h)
+	page := errorpage.Path(h.base, "a.com")
+	os.MkdirAll(filepath.Dir(page), 0o700)
+	os.WriteFile(page, []byte("mine"), 0o600)
+	j := h.job("j1", "t1", 60)
+	j.Server = true
+	h.set.mu.Lock()
+	h.set.jobs = []settings.JobView{j}
+	h.set.mu.Unlock()
+	rec := h.runNow(j)
+	h.set.mu.Lock()
+	h.set.jobs = nil
+	h.set.mu.Unlock()
+	os.RemoveAll(filepath.Dir(page))
+
+	sr, err := h.m.StageServerRestore(context.Background(), ServerRestoreRequest{Target: "t1", Run: rec.Run})
+	if err != nil || !slices.Contains(sr.Dirs, errorpage.Dir) {
+		t.Fatalf("staged %+v, %v", sr, err)
+	}
+	if _, err := ApplyServerRestore(h.base); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, page); got != "mine" {
+		t.Fatalf("restored page %q", got)
 	}
 }
 

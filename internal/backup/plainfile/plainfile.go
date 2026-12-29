@@ -18,6 +18,15 @@ var ErrNotRegular = errors.New("not a regular file")
 // hostile; ClickHouse's shadow and staging trees are about six levels deep.
 const maxRemoveDepth = 128
 
+// removeBatch is how many entries RemoveAllBelow reads from a directory at a
+// time, so a huge directory cannot balloon memory.
+const removeBatch = 1024
+
+// maxRemoveBatches bounds how many batches RemoveAllBelow removes from one
+// directory in one pass (about 16 million entries), so a container that
+// keeps creating entries cannot hold the removal forever.
+const maxRemoveBatches = 1 << 14
+
 // below returns rel cleaned when it names an entry strictly below root.
 // filepath.IsLocal accepts ".", "./" and "a/..", which name root itself.
 func below(root, rel string) (string, error) {

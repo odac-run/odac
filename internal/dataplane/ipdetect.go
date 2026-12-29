@@ -134,7 +134,7 @@ func (det *ipDetector) run(log *logx.Logger, v4, v6 []IPEntry, primary string) (
 		}
 	}
 
-	det.lookupPTRs(log, v4, v6)
+	det.lookupPTRs(context.Background(), log, v4, v6)
 
 	log.Log(fmt.Sprintf("Detected IPs - IPv4: [%s]", joinEntries(v4)))
 	log.Log(fmt.Sprintf("Detected IPs - IPv6: [%s]", joinEntries(v6)))
@@ -145,7 +145,7 @@ func (det *ipDetector) run(log *logx.Logger, v4, v6 []IPEntry, primary string) (
 // overall (Node: Promise.race(allSettled, 5s timer)). Results that miss the
 // budget are dropped; the buffered channel lets late goroutines finish
 // without touching the entries the caller already reads.
-func (det *ipDetector) lookupPTRs(log *logx.Logger, sets ...[]IPEntry) {
+func (det *ipDetector) lookupPTRs(ctx context.Context, log *logx.Logger, sets ...[]IPEntry) {
 	type ptrRes struct {
 		set, idx int
 		ptr      string
@@ -158,7 +158,7 @@ func (det *ipDetector) lookupPTRs(log *logx.Logger, sets ...[]IPEntry) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), det.ptrBudget)
+	ctx, cancel := context.WithTimeout(ctx, det.ptrBudget)
 	defer cancel()
 	ch := make(chan ptrRes, total)
 	for si, set := range sets {
@@ -175,7 +175,6 @@ func (det *ipDetector) lookupPTRs(log *logx.Logger, sets ...[]IPEntry) {
 		}
 	}
 
-	deadline := time.After(det.ptrBudget)
 	for received := 0; received < total; received++ {
 		select {
 		case r := <-ch:
@@ -183,7 +182,7 @@ func (det *ipDetector) lookupPTRs(log *logx.Logger, sets ...[]IPEntry) {
 			if r.ptr != "" {
 				log.Log(fmt.Sprintf("PTR record for %s: %s", sets[r.set][r.idx].Address, r.ptr))
 			}
-		case <-deadline:
+		case <-ctx.Done():
 			return
 		}
 	}

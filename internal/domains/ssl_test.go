@@ -59,6 +59,7 @@ func newSSLFixture(t *testing.T) *sslFixture {
 	t.Helper()
 	fx := &sslFixture{fixture: newFixture(t), orderer: &fakeOrderer{}}
 	fx.s = NewSSL(fx.cfg, fx.dns, fx.proxy, fx.mail)
+	fx.s.preflight = nil // the default probes the real internet
 	fx.s.newClient = func() (acmeOrderer, error) {
 		fx.clientMu.Lock()
 		fx.clientCalls++
@@ -92,6 +93,12 @@ func (fx *sslFixture) clients() int {
 // check will read it, and returns its path.
 func writeCert(t *testing.T, dir, name string, dnsNames []string) string {
 	t.Helper()
+	now := time.Now()
+	return writeCertFor(t, dir, name, dnsNames, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+}
+
+func writeCertFor(t *testing.T, dir, name string, dnsNames []string, from, until time.Time) string {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +106,8 @@ func writeCert(t *testing.T, dir, name string, dnsNames []string) string {
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: dnsNames[0]},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(90 * 24 * time.Hour),
+		NotBefore:    from,
+		NotAfter:     until,
 		DNSNames:     dnsNames,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
@@ -569,7 +576,7 @@ func TestErrorBackoffSchedule(t *testing.T) {
 	fx.s.now = func() time.Time { return clock }
 
 	// Attempt while backed off must not even create a client.
-	expect := []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 30 * time.Minute, 30 * time.Minute}
+	expect := []time.Duration{10 * time.Minute, time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, 12 * time.Hour}
 	for i, backoff := range expect {
 		fx.s.ssl("expired.com")
 		fx.s.mu.Lock()

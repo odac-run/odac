@@ -161,7 +161,7 @@ func TestCheckDoesNotRestartAGitAppItsCreateStartedDuringTheList(t *testing.T) {
 		if !fx.m.tryLockProcessing(float64(7)) {
 			t.Error("processing lock")
 		}
-		fx.m.startCreatedGitApp(float64(7))
+		fx.m.startCreatedBuiltApp(float64(7))
 		fx.dock.mu.Lock()
 		fx.dock.running["web"] = true
 		fx.dock.mu.Unlock()

@@ -50,6 +50,16 @@ Monitor applications in real-time.
 #### `odac debug`
 View live server and application logs.
 
+#### `odac report`
+Show whether ODAC sends error reports, and change it. They are off until you turn them on. See [Error Reports](06-error-reports.md).
+
+```bash
+odac report         # Show the current choice
+odac report on      # Send error reports
+odac report off     # Stop, and delete the reports that wait
+odac report show    # Print the waiting reports and the last ones sent
+```
+
 #### `odac help`
 Display help information for all commands.
 ### Application Management
@@ -66,7 +76,10 @@ odac app create
 ```bash
 odac app create -n my-app -u https://github.com/user/repo.git
 odac app create --name my-app --url https://github.com/user/repo.git
+odac app create --image ghcr.io/org/app:1.2 --name my-app
 ```
+
+`--image` installs a public Docker image. See [Docker Images](../03-app/14-docker-images.md).
 
 #### `odac app api`
 Let an application call ODAC's own API over the unix socket mounted into its container. See [API Access](../03-app/08-api-access.md).
@@ -221,6 +234,17 @@ odac domain delete
 odac domain delete -d example.com
 odac domain delete --domain example.com
 ```
+
+#### `odac domain error-page`
+Show your own HTML page when an app cannot answer or a visitor is refused. See [Error Pages](../07-proxy/05-error-pages.md).
+
+```bash
+odac domain error-page set -d example.com --file error.html   # Use your own page
+odac domain error-page show -d example.com                    # Print the page in use
+odac domain error-page reset -d example.com                   # Go back to the default page
+```
+
+A subdomain uses the page of its main domain.
 
 #### `odac domain list`
 List all domains or filter by application.

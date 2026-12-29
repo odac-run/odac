@@ -57,7 +57,7 @@ odac backup restore apps -t offsite --server <old server id> --run <run> --apps 
 Another server's directory is opened read-only: listing and restoring work, nothing there is ever written or deleted. `--key` opens a directory whose key differs from the target's. The safety snapshot of an in-place restore is still taken on this server.
 
 ### ODAC's Own State on a Fresh Server
-When a server is lost, a job with `--server` lets a freshly installed ODAC take its place: config, certificates (with the DKIM and mTLS CA keys), databases and mail.
+When a server is lost, a job with `--server` lets a freshly installed ODAC take its place: config, certificates (with the DKIM and mTLS CA keys), databases, mail and your own error pages.
 
 1. Install ODAC on the new machine. Do not create apps on it: the state restore refuses a server that already has apps.
 2. Add the old target with the old key (from the recovery file):

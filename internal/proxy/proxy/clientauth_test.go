@@ -721,6 +721,35 @@ func TestRevocationCutsAnInFlightStream(t *testing.T) {
 	}
 }
 
+// A request still waiting for the app has no answer yet when its certificate is
+// revoked or runs out. Saying nothing would send the client an empty 200.
+func TestCertificateEndingBeforeTheAnswerIsRefused(t *testing.T) {
+	for name, lifetime := range map[string]time.Duration{"revoked": time.Hour, "expired": 3 * time.Second} {
+		t.Run(name, func(t *testing.T) {
+			ca := newTestCA(t, "ca")
+			cert := ca.issue(t, "ali", time.Now().Add(lifetime))
+			fp := fingerprintOf(cert)
+			fx := newAuthFixture(t, ca, map[string][]string{fp: {"x.com"}}, nil)
+			waiting := make(chan struct{})
+			fx.mu.Lock()
+			fx.upstream = func(_ http.ResponseWriter, r *http.Request) {
+				close(waiting)
+				<-r.Context().Done()
+			}
+			fx.mu.Unlock()
+			go func() {
+				<-waiting
+				if name == "revoked" {
+					fx.store.Revoked = []string{fp}
+					fx.sync()
+				}
+			}()
+			resp, _, err := fx.get(t, authClient{sni: "x.com", cert: &cert}, "x.com", "/slow", nil)
+			wantStatus(t, name, resp, err, http.StatusForbidden)
+		})
+	}
+}
+
 func TestReleaseForgetsLiveRequests(t *testing.T) {
 	ca := newTestCA(t, "ca")
 	cert := ca.issue(t, "ali", time.Now().Add(time.Hour))

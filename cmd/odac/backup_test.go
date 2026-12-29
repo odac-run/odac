@@ -341,3 +341,32 @@ func TestRestoreWithoutTargetsSaysSo(t *testing.T) {
 		t.Fatalf("exit %d, stderr: %s", code, errOut.String())
 	}
 }
+
+func TestHistoryShowsMissingClickHouseCopy(t *testing.T) {
+	const reason = "empty ClickHouse FREEZE counter"
+	_, addr := newBackupServer(t, map[string]string{
+		"backup.job.list":  reply(`[{"id":"j1","name":"nightly"}]`),
+		"backup.history":   reply(`[{"kind":"backup","job":"j1","status":"partial","snapshots":1,"error":"events: ` + reason + `","apps":[{"app":"db","status":"ok"},{"app":"events","status":"failed","error":"` + reason + `"}]}]`),
+		"snapshot.history": reply(`[{"kind":"snapshot","app":"events","event":"manual","status":"failed","error":"events: ` + reason + `"}]`),
+		"snapshot.list":    reply(`[]`),
+	})
+	a, out, errOut := testApp(t, addr)
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"backup", "history"}, []string{"partial", "db (ok)", "events (failed): " + reason}},
+		{[]string{"snapshot", "history", "--app", "events"}, []string{"manual events", "failed", reason}},
+		{[]string{"snapshot", "list", "--app", "events"}, []string{"No snapshots"}},
+	} {
+		out.Reset()
+		if code := a.dispatch(tc.args); code != 0 {
+			t.Fatalf("%v: exit %d: %s", tc.args, code, errOut)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("%v: missing %q in %q", tc.args, want, out.String())
+			}
+		}
+	}
+}

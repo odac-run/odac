@@ -1777,3 +1777,25 @@ func TestCreateFromGitHoldsTheAppBeforeAnnouncingIt(t *testing.T) {
 		t.Fatal("the new app was announced before its processing lock was taken")
 	}
 }
+
+// A git app whose first start fails stays recorded and is started again, so its
+// checkout and volumes stay too. Without a record nothing would use them.
+func TestCreateFromGitKeepsTheDirectoryOfARecordedApp(t *testing.T) {
+	for name, recorded := range map[string]bool{"start": true, "build": false} {
+		fx := newFixture(t, []any{})
+		if recorded {
+			fx.dock.runErr = func(string) error { return errTest }
+		} else {
+			fx.dock.buildErr = errTest
+		}
+		r := fx.m.Create(api.Operator, map[string]any{"type": "git", "url": "https://github.com/a/b.git", "name": "web"})
+		if r.Status {
+			t.Fatalf("%s: created", name)
+		}
+		fx.waitIdle(t)
+		_, err := os.Stat(filepath.Join(fx.m.appsPath(), "web"))
+		if (err == nil) != recorded || (fx.findApp("web") != nil) != recorded {
+			t.Errorf("%s: directory %v, record %v", name, err, fx.findApp("web"))
+		}
+	}
+}

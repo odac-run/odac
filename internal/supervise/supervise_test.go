@@ -519,3 +519,39 @@ func TestPrevInstanceFilesGCdFromLegacyDir(t *testing.T) {
 		return os.IsNotExist(e1) && os.IsNotExist(e2)
 	})
 }
+
+func TestOnExitSeesOnlyUnaskedDeaths(t *testing.T) {
+	f := newFixture(t)
+	exits := make(chan int, 4)
+	f.sup.o.OnExit = func(pid int, st *os.ProcessState) {
+		if st == nil {
+			t.Error("no process state")
+		}
+		exits <- pid
+	}
+	f.sup.Ensure()
+	pid := f.sup.Pid()
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Kill()
+	select {
+	case got := <-exits:
+		if got != pid {
+			t.Errorf("OnExit(%d), want %d", got, pid)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnExit never came")
+	}
+
+	f.sup.Ensure()
+	second := f.sup.Pid()
+	f.sup.Stop()
+	waitFor(t, 5*time.Second, "the stopped process to end", func() bool { return !pidAlive(second) })
+	select {
+	case got := <-exits:
+		t.Errorf("OnExit(%d) after Stop", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+}

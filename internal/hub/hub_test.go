@@ -200,6 +200,11 @@ func (f *fakeApp) Delete(_ api.Caller, id any, purge bool) *api.Result {
 	f.record("delete:" + str(id) + ":" + str(purge))
 	return ok("deleted")
 }
+func (f *fakeApp) FetchSource(p appmgr.SourceFetchPayload) *api.Result {
+	f.record(fmt.Sprintf("fetchsource:%s:%s:%d:%s", p.ID, p.Token, p.Size, p.File))
+	r := api.Res(true, "fetched", map[string]any{"source": p.ID, "strategy": "static"})
+	return &r
+}
 func (f *fakeApp) GetEnv(id any) *api.Result { f.record("getenv:" + str(id)); return ok("env") }
 func (f *fakeApp) DeleteEnv(id any, keys []string) *api.Result {
 	f.record("delenv:" + str(id) + ":" + strings.Join(keys, ","))
@@ -295,6 +300,9 @@ type fakeDNS struct {
 	mu      sync.Mutex
 	records []map[string]any
 	deletes []map[string]any
+
+	nameservers [][]any
+	nsChecks    []any
 }
 
 func (f *fakeDNS) Record(args ...map[string]any) {
@@ -311,6 +319,20 @@ func (f *fakeDNS) Delete(args ...map[string]any) {
 
 func (f *fakeDNS) List(domainArg any) api.Result {
 	return api.Res(true, json.RawMessage(`{"zones":1}`))
+}
+
+func (f *fakeDNS) SetNameservers(domainArg, hostsArg any) api.Result {
+	f.mu.Lock()
+	f.nameservers = append(f.nameservers, []any{domainArg, hostsArg})
+	f.mu.Unlock()
+	return api.Res(false, "refused", map[string]any{"code": "taken"})
+}
+
+func (f *fakeDNS) CheckNameservers(domainArg any) api.Result {
+	f.mu.Lock()
+	f.nsChecks = append(f.nsChecks, domainArg)
+	f.mu.Unlock()
+	return api.Res(true, "", map[string]any{"domain": domainArg, "hosts": []any{}})
 }
 
 type fakeDomain struct{}
@@ -475,6 +497,7 @@ type hubFixture struct {
 	mtls   *fakeMTLS
 	backup *fakeBackup
 	stats  AnalyticsService
+	report ReportService
 	dials  chan string
 	noApp  bool
 	noMail bool
@@ -536,6 +559,9 @@ func newHubFixture(t *testing.T, opts ...func(*hubFixture)) *hubFixture {
 	}
 	if fx.stats != nil {
 		deps.Analytics = fx.stats
+	}
+	if fx.report != nil {
+		deps.Report = fx.report
 	}
 
 	fx.h = New(cfg, fx.cloud.srv.URL, deps)
@@ -670,6 +696,67 @@ func TestTaskIntervals(t *testing.T) {
 	msg := fx.cloud.next(t)
 	if msg["type"] != "app.stats" {
 		t.Fatalf("expected app.stats push, got %v", msg["type"])
+	}
+}
+
+func TestSetNameserversCommand(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.cloud.send(t, jscanon.Obj{
+		{K: "id", V: "req-ns"},
+		{K: "type", V: "command"},
+		{K: "data", V: map[string]any{
+			"action":  "dns.ns.set",
+			"payload": map[string]any{"domain": "x.test", "hosts": []any{map[string]any{"label": "a"}}},
+		}},
+		{K: "timestamp", V: time.Now().Unix()},
+	})
+	data, _ := fx.cloud.next(t)["data"].(map[string]any)
+	detail, _ := data["data"].(map[string]any)
+	if data["success"] != false || data["message"] != "refused" || detail["code"] != "taken" {
+		t.Fatalf("response = %v", data)
+	}
+	if next := fx.cloud.next(t); next["type"] != "dns.list" {
+		t.Fatalf("expected dns.list trigger, got %v", next["type"])
+	}
+	fx.dns.mu.Lock()
+	defer fx.dns.mu.Unlock()
+	if len(fx.dns.nameservers) != 1 || fx.dns.nameservers[0][0] != "x.test" {
+		t.Errorf("calls = %v", fx.dns.nameservers)
+	}
+}
+
+func TestCheckNameserversCommand(t *testing.T) {
+	fx := newHubFixture(t)
+	fx.connect()
+	fx.waitIdle()
+	fx.cloud.send(t, jscanon.Obj{
+		{K: "id", V: "req-nscheck"},
+		{K: "type", V: "command"},
+		{K: "data", V: map[string]any{
+			"action":  "dns.ns.check",
+			"payload": map[string]any{"domain": "example.com"},
+		}},
+		{K: "timestamp", V: time.Now().Unix()},
+	})
+	resp := fx.cloud.next(t)
+	if resp["type"] != "command.response" {
+		t.Fatalf("expected command.response, got %v", resp["type"])
+	}
+	data, _ := resp["data"].(map[string]any)
+	if data["id"] != "req-nscheck" || data["success"] != true {
+		t.Fatalf("bad response data: %v", data)
+	}
+	payload, _ := data["data"].(map[string]any)
+	if payload["domain"] != "example.com" {
+		t.Fatalf("payload = %v", payload)
+	}
+	fx.cloud.expectNone(t, 150*time.Millisecond)
+	fx.dns.mu.Lock()
+	defer fx.dns.mu.Unlock()
+	if len(fx.dns.nsChecks) != 1 || fx.dns.nsChecks[0] != "example.com" {
+		t.Errorf("checks = %v", fx.dns.nsChecks)
 	}
 }
 
@@ -1372,6 +1459,7 @@ func TestPayloadMappings(t *testing.T) {
 	run("app.image.set", map[string]any{"container": "db", "image": "postgres:17.6", "requireSnapshot": true})
 	run("app.rollback", map[string]any{"id": "res-1", "container": "web", "buildId": "build_1_a"})
 	run("app.rollback", map[string]any{"container": "web", "buildId": "build_1_a", "requireSnapshot": "yes"}) // only true requires
+	run("app.source.fetch", map[string]any{"source": "up_1", "token": "t", "size": float64(1 << 30), "file": "site.zip", "url": "http://evil"})
 
 	want := []string{
 		"delete:web:true",
@@ -1392,6 +1480,7 @@ func TestPayloadMappings(t *testing.T) {
 		"image:db:postgres:17.6:false:true",
 		"rollback:web:build_1_a:false",
 		"rollback:web:build_1_a:false",
+		"fetchsource:up_1:t:1073741824:site.zip",
 	}
 	got := fx.app.called()
 	if len(got) != len(want) {
@@ -1637,7 +1726,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"app.port.set", "app.redeploy", "app.restart", "app.start",
 		"app.stats", "app.stop",
 		"app.volumes.set", "dns.add", "dns.delete", "dns.list", "domain.add",
-		"domain.delete", "domain.list", "proxy.tunnel", "system.info", "system.stats",
+		"domain.delete", "domain.list", "proxy.tunnel", "system.info", "system.stats", "disk.health",
 		"app.logs.on", "app.logs.off", "app.build_logs.on", "app.build_logs.off",
 		"terminal.open", "terminal.close", "mail.create", "mail.delete", "mail.list",
 		"mail.password", "system.update", "domain.mtls.set", "domain.mtls.cert.issue",
@@ -1656,6 +1745,8 @@ func TestCommandTableOrder(t *testing.T) {
 		"snapshot.restore.preview", "snapshot.restore",
 		"app.image.set", "app.rollback",
 		"analytics.config", "analytics.batch", "analytics.ack",
+		"app.source.fetch", "dns.ns.set", "dns.ns.check",
+		"report.batch", "report.ack", "report.config", "report.list",
 	}
 	if len(fx.h.order) != len(want) {
 		t.Fatalf("command table has %d entries, want %d\n%v", len(fx.h.order), len(want), fx.h.order)
@@ -1675,6 +1766,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"domain.mtls.cert.list": 30 * time.Minute,
 		"mail.list":             60 * time.Minute,
 		"system.info":           60 * time.Minute, "system.stats": 60 * time.Second,
+		"disk.health": 60 * time.Minute,
 	}
 	for name, want := range intervals {
 		if got := fx.h.commands[name].interval; got != want {
@@ -1743,6 +1835,50 @@ func TestSystemStatsUnavailable(t *testing.T) {
 	fx.h.deps.SysStats = nil
 	if _, err := fx.h.commands["system.stats"].fn(nil); err == nil {
 		t.Fatal("system.stats should fail when SysStats is nil")
+	}
+}
+
+// A slow disk must hold up neither the connection's first messages nor the
+// other tasks.
+func TestDiskHealthDoesNotBlockOtherTasks(t *testing.T) {
+	fx := newHubFixture(t)
+	release := make(chan struct{})
+	fx.h.deps.DiskHealth = func() []any {
+		<-release
+		return []any{jscanon.Obj{{K: "name", V: "sda"}, {K: "kind", V: "ata"}}}
+	}
+	for _, name := range fx.connect() {
+		if name == "disk.health" {
+			t.Fatal("disk.health is among the first messages")
+		}
+	}
+	fx.h.mu.Lock()
+	fx.h.commands["disk.health"].lastRun = time.Time{}
+	fx.h.commands["system.stats"].lastRun = time.Time{}
+	fx.h.mu.Unlock()
+
+	fx.h.Check()
+	if got := str(fx.cloud.next(t)["type"]); got != "system.stats" {
+		t.Fatalf("first message = %q, want system.stats", got)
+	}
+	close(release)
+	msg := fx.cloud.next(t)
+	if got := str(msg["type"]); got != "disk.health" {
+		t.Fatalf("second message = %q, want disk.health", got)
+	}
+	disks, _ := pmap(msg["data"])["data"].([]any)
+	if len(disks) != 1 || str(pmap(disks[0])["name"]) != "sda" {
+		t.Errorf("payload: %v", msg["data"])
+	}
+}
+
+func TestDiskHealthSendsNothingWithoutDisks(t *testing.T) {
+	fx := newHubFixture(t)
+	for _, read := range []func() []any{nil, func() []any { return nil }} {
+		fx.h.deps.DiskHealth = read
+		if res, err := fx.h.commands["disk.health"].fn(nil); res != nil || err != nil {
+			t.Errorf("got %v, %v", res, err)
+		}
 	}
 }
 

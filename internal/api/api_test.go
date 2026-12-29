@@ -585,10 +585,10 @@ func TestHandlersSeeTheCaller(t *testing.T) {
 	}
 }
 
-// Backups are closed whole, including actions a later change adds: no
+// Backups and error reports are closed whole, including actions a later change adds: no
 // handler there narrows by caller.
-func TestBackupNamespacesAreClosedToApps(t *testing.T) {
-	for _, action := range []string{"backup.key", "backup.restore", "backup.target.prepare", "backup.something.new", "snapshot.list"} {
+func TestClosedNamespaces(t *testing.T) {
+	for _, action := range []string{"backup.key", "backup.restore", "backup.target.prepare", "backup.something.new", "snapshot.list", "report.config", "report.list"} {
 		if AppMayCall(action) {
 			t.Errorf("an app grant could reach %s", action)
 		}
@@ -598,8 +598,11 @@ func TestBackupNamespacesAreClosedToApps(t *testing.T) {
 			t.Errorf("%s is closed but should not be", action)
 		}
 	}
+	if AppMayCall("app.source.fetch") {
+		t.Error("an app token could make the server download an upload")
+	}
 	listed := strings.Join(AppDeniedActions(), ",")
-	if !strings.Contains(listed, "backup.*") || !strings.Contains(listed, "snapshot.*") {
+	if !strings.Contains(listed, "backup.*") || !strings.Contains(listed, "snapshot.*") || !strings.Contains(listed, "report.*") {
 		t.Errorf("the denied list does not name the closed namespaces: %s", listed)
 	}
 }

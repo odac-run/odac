@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/gzip"
+
+	"odac/internal/filelock"
 )
 
 const (
@@ -177,7 +179,7 @@ func (s *Spool) lock() (func(), error) {
 		s.mu.Unlock()
 		return nil, err
 	}
-	unlock, err := lockDir(filepath.Join(s.dir, ".lock"))
+	unlock, err := filelock.Lock(filepath.Join(s.dir, ".lock"))
 	if err != nil {
 		s.mu.Unlock()
 		return nil, err

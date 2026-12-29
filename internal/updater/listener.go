@@ -11,8 +11,29 @@ import (
 	"sync"
 	"time"
 
+	"odac/internal/report"
 	"odac/internal/rundir"
 )
+
+// How a handover that did not complete ended.
+var (
+	errHandoverTimeout = errors.New("Update process timed out globally")
+	errRolledBack      = errors.New("Rolled back: new container disconnected prematurely")
+	errRollbackFailed  = errors.New("Rollback failed: new container disconnected prematurely")
+)
+
+// handoverFailure is what a failed handover is reported as.
+func handoverFailure(err error) string {
+	switch {
+	case errors.Is(err, errHandoverTimeout):
+		return report.UpdateTimeout
+	case errors.Is(err, errRolledBack):
+		return report.UpdateRolledBack
+	case errors.Is(err, errRollbackFailed):
+		return report.UpdateRollbackFailed
+	}
+	return report.UpdateHandover
+}
 
 // handover is the OLD-instance side of the update: the unix-socket listener
 // created by #createUpdateListener and its completion promise.
@@ -65,7 +86,7 @@ func (u *Updater) createUpdateListener() (*handover, error) {
 	// NOT unlink the socket here — a restarted instance treats it as stale.
 	l.globalTimer = time.AfterFunc(u.globalTimeout, func() {
 		ln.Close()
-		l.complete(errors.New("Update process timed out globally"))
+		l.complete(errHandoverTimeout)
 	})
 
 	u.log.Log("Listening on update socket: %s", socketPath)
@@ -168,14 +189,16 @@ func (l *handover) rollback() {
 	l.ln.Close()
 	os.Remove(u.socketPath())
 
+	outcome := errRolledBack
 	if err := l.rollbackSteps(); err != nil {
 		u.log.Error("Rollback failed: %s", err.Error())
+		outcome = errRollbackFailed
 	}
 
 	// Unblock execute(), which is still waiting on the completion channel.
 	// Without this it hangs until the 5-minute global timeout, and #updating
 	// stays true — blocking every later update attempt.
-	l.complete(errors.New("Rolled back: new container disconnected prematurely"))
+	l.complete(outcome)
 }
 
 func (l *handover) rollbackSteps() error {

@@ -87,8 +87,11 @@ type fakeAPI struct {
 	started     []string
 	stopped     []string
 	removed     []string
-	renamed     [][2]string
-	nextID      int
+	// removedWithVolumes are the removed containers whose anonymous
+	// volumes were to go with them.
+	removedWithVolumes []string
+	renamed            [][2]string
+	nextID             int
 
 	// waitCode per container ID (default 0).
 	waitCodes map[string]int64
@@ -110,6 +113,8 @@ type fakeAPI struct {
 	execCodes   map[string]int    // command -> exit code
 
 	statsBody string
+	// statsQueue answers before statsBody, one entry per read.
+	statsQueue []string
 
 	netConnects    [][2]string
 	netDisconnects [][2]string
@@ -216,10 +221,13 @@ func (f *fakeAPI) ContainerStop(_ context.Context, id string, _ container.StopOp
 	return nil
 }
 
-func (f *fakeAPI) ContainerRemove(_ context.Context, id string, _ container.RemoveOptions) error {
+func (f *fakeAPI) ContainerRemove(_ context.Context, id string, opts container.RemoveOptions) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removed = append(f.removed, id)
+	if opts.RemoveVolumes {
+		f.removedWithVolumes = append(f.removedWithVolumes, id)
+	}
 	return nil
 }
 
@@ -281,8 +289,14 @@ func (f *fakeAPI) ContainerRename(_ context.Context, id, newName string) error {
 }
 
 func (f *fakeAPI) ContainerStatsOneShot(context.Context, string) (container.StatsResponseReader, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body := f.statsBody
+	if len(f.statsQueue) > 0 {
+		body, f.statsQueue = f.statsQueue[0], f.statsQueue[1:]
+	}
 	return container.StatsResponseReader{
-		Body: io.NopCloser(bytes.NewReader([]byte(f.statsBody))),
+		Body: io.NopCloser(bytes.NewReader([]byte(body))),
 	}, nil
 }
 

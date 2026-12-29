@@ -22,6 +22,7 @@ import (
 	"github.com/emersion/go-msgauth/authres"
 
 	"odac/internal/mail/config"
+	"odac/internal/report"
 )
 
 // Mode decides how far a verdict is acted on. It exists so an operator can
@@ -227,6 +228,7 @@ func (f *Filter) Check(ctx context.Context, env Envelope, raw []byte) (v Verdict
 	}
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			log.Printf("[SMTP Spam] Check panicked for ip=%s from=%s, delivering unscreened: %v\n%s",
 				env.IP, env.MailFrom, r, debug.Stack())
 			v = Verdict{}

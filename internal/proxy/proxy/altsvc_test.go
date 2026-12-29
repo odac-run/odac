@@ -99,8 +99,8 @@ func TestAltSvcCoversEveryResponsePath(t *testing.T) {
 	t.Run("upstream failure", func(t *testing.T) {
 		backend.Close()
 		rec := serveAltSvc(p, altSvcRequest("/down", true))
-		if rec.Code != http.StatusBadGateway {
-			t.Fatalf("status %d, want 502", rec.Code)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status %d, want 503", rec.Code)
 		}
 		assertAltSvc(t, rec, altSvcHTTP3)
 	})

@@ -85,6 +85,36 @@ func TestStopChildLetsTheServerShutDown(t *testing.T) {
 	}
 }
 
+func TestStopChildNotBlockedBySlowPIDSave(t *testing.T) {
+	w, dir := newHelperWatchdog(t, "trap")
+	w.stopGrace = 300 * time.Millisecond
+	saveStarted := make(chan struct{})
+	releaseSave := make(chan struct{})
+	w.savePID = func() {
+		close(saveStarted)
+		<-releaseSave
+	}
+
+	codes := runInBackground(w)
+	waitForFile(t, filepath.Join(dir, "ready"))
+	<-saveStarted
+
+	start := time.Now()
+	w.stopChild()
+	took := time.Since(start)
+	close(releaseSave)
+
+	if took >= w.stopGrace {
+		t.Fatalf("stopChild took %v while PID save was blocked, want < %v", took, w.stopGrace)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "graceful")); err != nil {
+		t.Fatal("child was killed before it could shut down")
+	}
+	if code := <-codes; code != 143 {
+		t.Fatalf("exit code %d, want 143", code)
+	}
+}
+
 func TestStopChildKillsAfterGrace(t *testing.T) {
 	w, dir := newHelperWatchdog(t, "ignore")
 	w.stopGrace = 200 * time.Millisecond
@@ -92,6 +122,12 @@ func TestStopChildKillsAfterGrace(t *testing.T) {
 	waitForFile(t, filepath.Join(dir, "ready"))
 
 	w.stopChild()
+	w.childMu.Lock()
+	reaped := w.child == nil
+	w.childMu.Unlock()
+	if !reaped {
+		t.Fatal("stopChild returned before the killed child was reaped")
+	}
 	select {
 	case code := <-codes:
 		if code != -1 {
@@ -104,11 +140,47 @@ func TestStopChildKillsAfterGrace(t *testing.T) {
 
 func TestStoppingWatchdogStartsNoServer(t *testing.T) {
 	w, dir := newHelperWatchdog(t, "trap")
+	reaped := false
+	w.reap = func(int) { reaped = true }
 	w.stopChild()
+
+	start := time.Now()
 	if _, err := w.runServerOnce(); err != nil {
 		t.Fatal(err)
 	}
+	if took := time.Since(start); took >= 500*time.Millisecond {
+		t.Fatalf("stopping watchdog spent %v in runServerOnce, want immediate return", took)
+	}
+	if reaped {
+		t.Fatal("stopping watchdog ran startupChecks reap")
+	}
 	if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
 		t.Fatal("a stopping watchdog started the server")
+	}
+}
+
+func TestOnExitSeesOnlyUnaskedDeaths(t *testing.T) {
+	w, dir := newHelperWatchdog(t, "trap")
+	exits := make(chan int, 2)
+	w.onExit = func(pid int, _ *os.ProcessState) { exits <- pid }
+
+	codes := runInBackground(w)
+	waitForFile(t, filepath.Join(dir, "ready"))
+	w.childMu.Lock()
+	child := w.child
+	w.childMu.Unlock()
+	child.Kill()
+	<-codes
+	if len(exits) != 1 || <-exits != child.Pid {
+		t.Fatal("a killed server was not reported")
+	}
+
+	os.Remove(filepath.Join(dir, "ready"))
+	codes = runInBackground(w)
+	waitForFile(t, filepath.Join(dir, "ready"))
+	w.stopChild()
+	<-codes
+	if len(exits) != 0 {
+		t.Error("a stop the watchdog asked for was reported")
 	}
 }

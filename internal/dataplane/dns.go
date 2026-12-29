@@ -1,6 +1,7 @@
 package dataplane
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,7 +9,9 @@ import (
 	"time"
 
 	"odac/internal/config"
+	"odac/internal/dnsquery"
 	"odac/internal/logx"
+	"odac/internal/report"
 	"odac/internal/rundir"
 	"odac/internal/supervise"
 )
@@ -41,7 +44,25 @@ type DNS struct {
 	readyPoll  time.Duration
 	clock      func() time.Time // SOA-serial test injection; nil = time.Now
 
+	// Nameserver delegation checker hooks (overridable in tests).
+	nsExchange  dnsquery.Exchanger
+	nsResolvers func() []string
+	nsTimeout   time.Duration
+	nsCacheTTL  time.Duration
+	bgInitial   time.Duration
+	bgInterval  time.Duration
+	bgGap       time.Duration
+	nsCheckSem  chan struct{}
+
 	syncMu sync.Mutex
+
+	nsMu        sync.Mutex
+	nsCache     map[string]nsCheckCacheEntry
+	nsCacheGen  uint64 // counts invalidations, so a check knows it was overtaken
+	nsInflight  map[string]*nsCheckCall
+	bgLastCheck map[string]time.Time
+	bgNextAt    time.Time
+	bgRunning   bool
 
 	mu     sync.Mutex
 	active bool
@@ -50,6 +71,8 @@ type DNS struct {
 	// detection goroutine whether it still belongs to the current Start.
 	spawnable bool
 	gen       uint64
+	bgCtx     context.Context
+	bgCancel  context.CancelFunc
 	ipv4      []IPEntry
 	ipv6      []IPEntry
 	primary   string
@@ -64,6 +87,7 @@ func NewDNS(cfg *config.Store, binDir string) *DNS {
 		retryDelay: time.Second,
 		readyPoll:  200 * time.Millisecond,
 		primary:    "127.0.0.1",
+		nsCheckSem: make(chan struct{}, 1),
 	}
 	d.proc = supervise.New(supervise.Options{
 		Name:         "dns",
@@ -75,6 +99,7 @@ func NewDNS(cfg *config.Store, binDir string) *DNS {
 		LegacyRunDir: rundir.App(cfg.BaseDir()),
 		Log:          d.log,
 		OnSync:       d.SyncConfig,
+		OnExit:       func(pid int, st *os.ProcessState) { report.Exited(report.DNS, pid, st) },
 	})
 	return d
 }
@@ -88,6 +113,10 @@ func (d *DNS) Start() {
 		d.mu.Unlock()
 		return
 	}
+	if d.bgCancel != nil {
+		d.bgCancel()
+	}
+	d.bgCtx, d.bgCancel = context.WithCancel(context.Background())
 	d.active = true
 	d.spawnable = false
 	d.gen++
@@ -96,6 +125,10 @@ func (d *DNS) Start() {
 	v6 := append([]IPEntry(nil), d.ipv6...)
 	primary := d.primary
 	d.mu.Unlock()
+
+	d.nsMu.Lock()
+	d.bgNextAt = time.Time{}
+	d.nsMu.Unlock()
 
 	go func() {
 		v4, v6, primary = d.detect.run(d.log, v4, v6, primary)
@@ -108,6 +141,7 @@ func (d *DNS) Start() {
 		active := d.active // stopped mid-detection → don't spawn
 		d.spawnable = active
 		d.mu.Unlock()
+		d.settleNameservers()
 		if active {
 			d.proc.Ensure()
 		}
@@ -120,9 +154,12 @@ func (d *DNS) Start() {
 func (d *DNS) Check() {
 	d.mu.Lock()
 	ready := d.active && d.spawnable
+	bgCtx := d.bgCtx
+	gen := d.gen
 	d.mu.Unlock()
 	if ready {
 		d.proc.Ensure()
+		d.maybeBackgroundNSCheck(bgCtx, gen)
 	}
 }
 
@@ -131,7 +168,12 @@ func (d *DNS) Stop() {
 	d.mu.Lock()
 	d.active = false
 	d.spawnable = false
+	cancel := d.bgCancel
+	d.bgCancel = nil
 	d.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	d.proc.Stop()
 }
 

@@ -199,6 +199,10 @@ type Client struct {
 	activeBuilds map[string]bool
 	buildLoggers map[string]*applog.Logger
 
+	// cpuSamples holds the last CPU counters of each container by name, the
+	// baseline of the next GetStats; guarded by mu.
+	cpuSamples map[string]cpuSample
+
 	// images caches what app.list reports per image ID (ImageDigest,
 	// ImageVersionMeta), one inspect per ID.
 	images imageInfoCache
@@ -243,7 +247,7 @@ type Options struct {
 // Connect builds a Client over the real Docker engine (env-configured, API
 // version negotiated) and probes availability once.
 func Connect(opts Options) (*Client, error) {
-	api, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	api, err := newEngineAPI()
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +266,7 @@ func New(api API, opts Options) *Client {
 		buildCacheKeep: opts.BuildCacheKeep,
 		activeBuilds:   map[string]bool{},
 		buildLoggers:   map[string]*applog.Logger{},
+		cpuSamples:     map[string]cpuSample{},
 	}
 	if _, err := api.Ping(context.Background()); err == nil {
 		c.available = true
@@ -461,12 +466,22 @@ func (c *Client) pull(ctx context.Context, imageName string, logw io.Writer) err
 	}
 }
 
+// PullError is a failed pull of an image ODAC or the catalog chose. Its text is the
+// engine's; Reason is one of the closed Image reasons.
+type PullError struct {
+	Reason string
+	Err    error
+}
+
+func (e *PullError) Error() string { return e.Err.Error() }
+func (e *PullError) Unwrap() error { return e.Err }
+
 func (c *Client) pullFailed(imageName string, logw io.Writer, err error) error {
 	c.log.Error("Failed to pull image %s: %s", imageName, err.Error())
 	if logw != nil {
 		fmt.Fprintf(logw, "Failed to pull image %s: %s\n", imageName, err.Error())
 	}
-	return err
+	return &PullError{Reason: pullReason(err), Err: err}
 }
 
 // ErrGPUUnavailable reports that the daemon refused a container's GPU
@@ -806,7 +821,7 @@ func (c *Client) RunApp(name string, options RunOptions, buildLog BuildLog, isCa
 	for _, n := range extraNetworks {
 		if err := c.api.NetworkConnect(ctx, n, created.ID, nil); err != nil {
 			c.log.Error("Failed to connect app container %s to network %s: %s", name, n, err.Error())
-			c.api.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
+			c.removeUnstarted(ctx, created.ID)
 			if buildLog != nil {
 				fmt.Fprintf(buildLog, "%s\n", err.Error())
 				buildLog.EndPhase("start_new_container", false)
@@ -817,14 +832,14 @@ func (c *Client) RunApp(name string, options RunOptions, buildLog BuildLog, isCa
 
 	if isCancelled != nil && isCancelled() {
 		c.log.Log("Container creation for %s aborted before starting. Removing created container.", name)
-		c.api.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
+		c.removeUnstarted(ctx, created.ID)
 		return false, nil
 	}
 
 	if err := c.api.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
 		c.log.Error("Failed to start app container %s: %s", name, err.Error())
 		// A green's name is never used again, so what it left stays.
-		c.api.ContainerRemove(ctx, created.ID, container.RemoveOptions{Force: true})
+		c.removeUnstarted(ctx, created.ID)
 		return false, err
 	}
 	if buildLog != nil {
@@ -870,7 +885,16 @@ func (c *Client) Stop(name string) {
 	}
 }
 
-// Remove force-removes the container; 404 is silent.
+// removeUnstarted removes an app container that never ran, with the
+// anonymous volumes the engine created for it: nothing wrote to them yet.
+func (c *Client) removeUnstarted(ctx context.Context, id string) {
+	if err := c.api.ContainerRemove(ctx, id, container.RemoveOptions{Force: true, RemoveVolumes: true}); err != nil && !client.IsErrNotFound(err) {
+		c.log.Error("Failed to remove container %s: %s", id, err.Error())
+	}
+}
+
+// Remove force-removes the container; 404 is silent. Its anonymous volumes
+// stay: the app ran, so they may hold data of a path nobody mounted.
 func (c *Client) Remove(name string) {
 	if !c.available {
 		return
@@ -1149,13 +1173,15 @@ func (c *Client) GetEnv(name string) map[string]string {
 	return env
 }
 
-// GetImageExposedPorts returns the numeric ports of the image's EXPOSE
-// metadata (empty on errors).
+// GetImageExposedPorts returns the TCP ports of the image's EXPOSE metadata,
+// the likeliest HTTP port first (empty on errors).
 func (c *Client) GetImageExposedPorts(imageName string) []int {
 	if !c.available {
 		return nil
 	}
-	data, _, err := c.api.ImageInspectWithRaw(context.Background(), imageName)
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	data, _, err := c.api.ImageInspectWithRaw(ctx, imageName)
 	if err != nil {
 		if !client.IsErrNotFound(err) {
 			c.log.Error("Failed to inspect image %s: %s", imageName, err.Error())
@@ -1165,20 +1191,11 @@ func (c *Client) GetImageExposedPorts(imageName string) []int {
 	if data.Config == nil {
 		return nil
 	}
-	var out []int
-	keys := make([]string, 0, len(data.Config.ExposedPorts))
+	set := make(nat.PortSet, len(data.Config.ExposedPorts))
 	for p := range data.Config.ExposedPorts {
-		keys = append(keys, string(p))
+		set[nat.Port(p)] = struct{}{}
 	}
-	sort.Strings(keys)
-	for _, p := range keys {
-		numPart, _, _ := strings.Cut(p, "/")
-		var n int
-		if _, err := fmt.Sscanf(numPart, "%d", &n); err == nil {
-			out = append(out, n)
-		}
-	}
-	return out
+	return declaredPorts(set)
 }
 
 // Status is Container.getStatus's shape.
@@ -1449,16 +1466,81 @@ type DiskIO struct {
 	Write uint64 `json:"write"`
 }
 
-// GetStats returns one-shot CPU/memory/network stats (nil on errors),
-// reproducing Node's delta math and 2-decimal rounding.
+const (
+	// cpuSampleGap is how far apart the two reads of a container without a
+	// usable baseline are.
+	cpuSampleGap = 250 * time.Millisecond
+	// cpuSampleMin is the shortest span worth a percentage: the counters move
+	// in 10 ms steps. A call sooner than that repeats the last answer.
+	cpuSampleMin = 100 * time.Millisecond
+	// cpuSampleMax is the age past which a baseline would answer with an
+	// average of the gap (an agent that was offline) instead of the load now.
+	cpuSampleMax = 5 * time.Minute
+)
+
+// cpuSample is one read of a container's cumulative CPU counters.
+type cpuSample struct {
+	id      string
+	at      time.Time
+	cpu     container.CPUStats
+	percent float64
+}
+
+// GetStats returns current CPU/memory/network stats (nil on errors). CPU is
+// the load since the previous call for the same container: the engine fills
+// precpu_stats only when it is asked to wait a second or two per container,
+// which app.stats, sent every second to an open panel, cannot afford.
 func (c *Client) GetStats(name string, nowMs int64) *Stats {
 	if !c.available {
 		return nil
 	}
+	raw := c.readStats(name)
+	if raw == nil {
+		return nil
+	}
+	// Engines older than API 1.41 ignore one-shot and send both reads.
+	if raw.PreCPUStats.SystemUsage > 0 {
+		return computeStats(raw, nowMs)
+	}
+
+	now := time.Now()
+	c.mu.Lock()
+	last, ok := c.cpuSamples[name]
+	c.mu.Unlock()
+	age := now.Sub(last.at)
+	if ok && last.id == raw.ID && age < cpuSampleMin {
+		s := computeStats(raw, nowMs)
+		s.CPUPercent = last.percent
+		return s
+	}
+	// A counter that went back means the container was restarted.
+	if !ok || last.id != raw.ID || age > cpuSampleMax ||
+		raw.CPUStats.CPUUsage.TotalUsage < last.cpu.CPUUsage.TotalUsage {
+		last.cpu = raw.CPUStats
+		time.Sleep(cpuSampleGap)
+		if raw = c.readStats(name); raw == nil {
+			return nil
+		}
+		now = time.Now()
+	}
+	raw.PreCPUStats = last.cpu
+	s := computeStats(raw, nowMs)
+	c.mu.Lock()
+	c.cpuSamples[name] = cpuSample{id: raw.ID, at: now, cpu: raw.CPUStats, percent: s.CPUPercent}
+	c.mu.Unlock()
+	return s
+}
+
+// readStats reads a container's counters once (nil on errors).
+func (c *Client) readStats(name string) *container.StatsResponse {
 	resp, err := c.api.ContainerStatsOneShot(context.Background(), name)
 	if err != nil {
 		if !client.IsErrNotFound(err) {
 			c.log.Error("Failed to get stats for %s: %s", name, err.Error())
+		} else {
+			c.mu.Lock()
+			delete(c.cpuSamples, name)
+			c.mu.Unlock()
 		}
 		return nil
 	}
@@ -1469,7 +1551,7 @@ func (c *Client) GetStats(name string, nowMs int64) *Stats {
 		c.log.Error("Failed to get stats for %s: %s", name, err.Error())
 		return nil
 	}
-	return computeStats(&raw, nowMs)
+	return &raw
 }
 
 // computeStats ports the stats math so it is testable without a daemon.

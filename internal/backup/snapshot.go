@@ -535,6 +535,12 @@ func (m *Manager) takeSnapshot(ctx context.Context, sr snapRequest) (rec Snapsho
 	defer release()
 
 	all := m.cfg.Apps.BackupApps()
+	defer func() {
+		// Not recorded here: a helper handed over still reads it.
+		if recorded {
+			os.RemoveAll(m.runDir(sr.run))
+		}
+	}()
 	apps := make([]*appRun, 0, len(sr.apps))
 	for _, name := range sr.apps {
 		a := &appRun{res: AppResult{App: name}}
@@ -605,12 +611,7 @@ func (m *Manager) takeSnapshot(ctx context.Context, sr snapRequest) (rec Snapsho
 		room = limit - (space.Used - space.Garbage)
 	}
 
-	cleanup := m.addDefinitions(sr.run, sr.series, pieces)
-	defer func() {
-		if recorded {
-			cleanup()
-		}
-	}()
+	m.addDefinitions(sr.run, sr.series, pieces)
 	stop := make(chan struct{})
 	watched := make(chan struct{})
 	go func() {

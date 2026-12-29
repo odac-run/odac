@@ -529,6 +529,35 @@ func TestRedeployAbortsWhenDeletedDuringBuild(t *testing.T) {
 	}
 }
 
+// The delete removed what existed when it ran. A deploy that finishes after it
+// must not leave its image behind or report success.
+func TestRedeployLeavesNothingOfADeletedApp(t *testing.T) {
+	remove := func(fx *fixture) func(string) {
+		return func(string) { fx.m.Delete(api.Operator, float64(1), false) }
+	}
+	for name, arrange := range map[string]func(*fixture){
+		"during the build": func(fx *fixture) { fx.dock.buildHook = func() { remove(fx)("") } },
+		"during the start": func(fx *fixture) { fx.dock.runHook = remove(fx) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := gitAppWithDomain(t)
+			fx.dock.buildImageID = "sha256:new"
+			arrange(fx)
+			if r := fx.m.Redeploy(RedeployPayload{Container: "web"}); r.Status {
+				t.Errorf("a deleted app was redeployed: %v", r.Message)
+			}
+			fx.waitIdle(t)
+			fx.dock.mu.Lock()
+			defer fx.dock.mu.Unlock()
+			for ref := range fx.dock.images {
+				if strings.HasPrefix(ref, "odac-app-web") {
+					t.Errorf("%s was left behind", ref)
+				}
+			}
+		})
+	}
+}
+
 // TestBlueGreenEntryGuardWhenFlaggedDeleted: performBlueGreenDeploy bails at
 // entry — the green container is never started.
 func TestBlueGreenEntryGuardWhenFlaggedDeleted(t *testing.T) {
@@ -559,9 +588,8 @@ func TestBlueGreenAbortsAfterGreenStartWhenDeleted(t *testing.T) {
 	fx.dock.runHook = func(string) { fx.m.Delete(api.Operator, float64(1), false) }
 	fx.dock.mu.Unlock()
 
-	// Node quirk preserved: redeploy itself still reports success.
 	r := fx.m.Redeploy(RedeployPayload{Container: "web"})
-	if !r.Status {
+	if r.Status {
 		t.Fatalf("redeploy = %v %v", r.Status, r.Message)
 	}
 	fx.waitIdle(t)
@@ -609,7 +637,7 @@ func TestBlueGreenAbortsBeforeRenameWhenDeleted(t *testing.T) {
 	fx.dock.mu.Unlock()
 
 	r := fx.m.Redeploy(RedeployPayload{Container: "web"})
-	if !r.Status {
+	if r.Status {
 		t.Fatalf("redeploy = %v %v", r.Status, r.Message)
 	}
 	fx.waitIdle(t)

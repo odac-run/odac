@@ -389,3 +389,38 @@ func TestDiscoveryLeavesAHeldAppAlone(t *testing.T) {
 	p, _ = fx.app(0)["ports"].([]any)
 	portEq(t, p[0], map[string]any{"host": "proxy", "container": float64(5678), "auto": true})
 }
+
+// An image without a shell cannot list its own ports. The declared ones that
+// accept a connection stand in, and the HTTP answer still decides.
+func TestDiscoveryWithoutAShellTriesDeclaredPorts(t *testing.T) {
+	run := func(t *testing.T, extra map[string]any, open, http []int) []any {
+		t.Helper()
+		app := map[string]any{
+			"id": float64(1), "name": "web", "type": "container", "image": "scratch-app", "active": true,
+		}
+		for k, v := range extra {
+			app[k] = v
+		}
+		fx := newFixture(t, []any{app})
+		fx.dock.setListening("web", nil)
+		fx.dock.exposed["scratch-app"] = []int{80, 9000}
+		fx.m.portOpen = func(_ string, port int, _ time.Duration) bool { return containsInt(open, port) }
+		fx.setHTTPPorts(http...)
+		fx.checkAndSettle(t)
+		p, _ := fx.app(0)["ports"].([]any)
+		return p
+	}
+
+	p := run(t, nil, []int{9000}, []int{9000})
+	if len(p) != 1 {
+		t.Fatalf("ports = %v, want the declared port that answers", p)
+	}
+	portEq(t, p[0], map[string]any{"host": "proxy", "container": float64(9000), "auto": true})
+
+	if p := run(t, nil, []int{80}, nil); len(p) != 0 {
+		t.Errorf("ports = %v for a port that does not speak HTTP", p)
+	}
+	if p := run(t, map[string]any{"networkMode": "host"}, []int{80}, []int{80}); len(p) != 0 {
+		t.Errorf("ports = %v, taken from the host's own loopback", p)
+	}
+}

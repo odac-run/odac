@@ -77,7 +77,10 @@ type thrown struct {
 	isErrorObject bool
 	message       string
 	value         any
+	cause         error // the transport's error when no answer came
 }
+
+func (t *thrown) Unwrap() error { return t.cause }
 
 func (t *thrown) Error() string {
 	if t.isErrorObject {
@@ -165,7 +168,7 @@ func (h *Hub) handleAPIError(action string, err error, url string) *thrown {
 		message = fmt.Sprintf("Request timed out after %dms", httpTimeout.Milliseconds())
 	}
 	h.log.Log("API call failed: %s - %s", action, message)
-	return &thrown{isErrorObject: true, message: message}
+	return &thrown{isErrorObject: true, message: message, cause: err}
 }
 
 // errCode maps a Go transport error to the Node error codes call() retries

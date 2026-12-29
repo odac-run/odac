@@ -33,6 +33,14 @@
         {
           "file": "04-cli-quick-reference.md",
           "title": "CLI Quick Reference"
+        },
+        {
+          "file": "05-hardware-health.md",
+          "title": "Hardware Health"
+        },
+        {
+          "file": "06-error-reports.md",
+          "title": "Error Reports"
         }
       ]
     },
@@ -87,6 +95,14 @@
         {
           "file": "12-disk-usage.md",
           "title": "Disk Usage"
+        },
+        {
+          "file": "13-uploaded-apps.md",
+          "title": "Uploaded Apps"
+        },
+        {
+          "file": "14-docker-images.md",
+          "title": "Docker Images"
         }
       ]
     },
@@ -97,6 +113,10 @@
         {
           "file": "01-renew-an-ssl-certificate.md",
           "title": "Renew an SSL Certificate"
+        },
+        {
+          "file": "02-how-certificates-are-issued.md",
+          "title": "How SSL Certificates Are Issued"
         }
       ]
     },
@@ -171,6 +191,10 @@
         {
           "file": "04-http-analytics.md",
           "title": "HTTP Analytics"
+        },
+        {
+          "file": "05-error-pages.md",
+          "title": "Error Pages"
         }
       ]
     },

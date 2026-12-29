@@ -26,6 +26,7 @@ import (
 	"odac/internal/api"
 	"odac/internal/docker"
 	"odac/internal/logx"
+	"odac/internal/report"
 	"odac/internal/rundir"
 )
 
@@ -347,6 +348,7 @@ func (u *Updater) checkForUpdates() (bool, error) {
 	u.log.Log(fmt.Sprintf("Pulling %s...", u.image))
 	// Pull the image to ensure we have the latest metadata and layers.
 	if err := u.deps.Docker.Pull(u.image); err != nil {
+		report.UpdateFailed(report.UpdateDownload)
 		return false, err
 	}
 

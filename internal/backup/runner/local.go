@@ -34,7 +34,7 @@ func startLocal(binary string) (*localProcess, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &localProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: docker.NewStderrTail(4 << 10)}
+	p := &localProcess{cmd: cmd, stdin: stdin, stdout: stdout, stderr: docker.NewStderrTail(docker.HelperStderrTail)}
 	cmd.Stderr = p.stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("runner: start %s: %w", binary, err)

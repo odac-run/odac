@@ -108,11 +108,16 @@ type Config struct {
 	// Load reads the host's load, which postpones a run on a busy server;
 	// nil never postpones.
 	Load func() sysinfo.Load
+	// Sees reports whether a volume's host path is the same file to this
+	// server as to the container engine. Inside a container ODAC has its
+	// own /etc, and a file read there is not the one an app mounts. Nil
+	// means every path is.
+	Sees func(path string) bool
 	// BaseDir is ODAC's base directory: the manager keeps its state and
 	// the repositories' caches under <base>/backup.
 	BaseDir string
 	// ServerDirs are ODAC's own state, read for a job that takes it; nil
-	// means config, cert, db and mail under BaseDir.
+	// means serverDirNames under BaseDir.
 	ServerDirs []string
 	// CacheBytes bounds each repository's cache; zero is the engine's
 	// default.
@@ -197,6 +202,8 @@ type Manager struct {
 	set      Settings
 	runner   Runner
 	released bool
+	// settling is since when a job waits for a deployed app to settle.
+	settling map[string]time.Time
 	cancel   context.CancelFunc
 	ctx      context.Context
 	wake     chan struct{}
@@ -267,7 +274,7 @@ func New(cfg Config) (*Manager, error) {
 		cfg.Disk = hostDisk{}
 	}
 	if cfg.ServerDirs == nil {
-		for _, d := range []string{"config", "cert", "db", "mail"} {
+		for _, d := range serverDirNames {
 			cfg.ServerDirs = append(cfg.ServerDirs, filepath.Join(cfg.BaseDir, d))
 		}
 	}
@@ -287,6 +294,7 @@ func New(cfg Config) (*Manager, error) {
 		busy:        map[string]string{},
 		deploying:   map[string]int{},
 		deployEnded: map[string]time.Time{},
+		settling:    map[string]time.Time{},
 		changed:     map[string]time.Time{},
 		dumps:       map[*activeDump]bool{},
 		freed:       make(chan struct{}),

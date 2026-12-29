@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -30,6 +31,7 @@ import (
 	"odac/internal/netutil"
 	"odac/internal/proxy/analytics"
 	"odac/internal/proxy/config"
+	"odac/internal/proxy/errorpage"
 	"odac/internal/proxysig"
 )
 
@@ -117,8 +119,9 @@ type Proxy struct {
 	cache          *CacheManager     // Smart adaptive asset cache
 	clientAuth     atomic.Pointer[clientAuthTable]
 	domains        map[string]config.Website
-	domainLabels   int         // most labels of any domains key, a "*." counted; under mu
-	hints          *HintsStore // 103 Early Hints engine
+	errorPages     atomic.Pointer[map[string]customPage] // by path, replaced on every config push
+	domainLabels   int                                   // most labels of any domains key, a "*." counted; under mu
+	hints          *HintsStore                           // 103 Early Hints engine
 	http3Available atomic.Bool
 	liveAuth       map[*liveClientAuth]struct{}
 	liveAuthMu     sync.Mutex
@@ -250,7 +253,7 @@ func (p *Proxy) DeleteACMEChallenge(token string) {
 }
 
 // SetACMEChallenge stores an HTTP-01 ACME challenge token for Let's Encrypt validation.
-// The token is served at /.well-known/acme-challenge/{token} on port 80.
+// The token is served at /.well-known/acme-challenge/{token} over HTTP and HTTPS.
 func (p *Proxy) SetACMEChallenge(token, keyAuthorization string) {
 	p.acmeMu.Lock()
 	p.acmeChallenges[token] = keyAuthorization
@@ -266,6 +269,13 @@ func (p *Proxy) SetSocketRoot(root string) {
 
 func (p *Proxy) UpdateConfig(domains map[string]config.Website, globalSSL *config.SSL, tunnels []config.Tunnel, memory *config.Memory) {
 	p.sockets.update(domains)
+	var known map[string]customPage
+	if pages := p.errorPages.Load(); pages != nil {
+		known = *pages
+	}
+	pages := loadErrorPages(domains, known)
+	p.errorPages.Store(&pages)
+
 	p.mu.Lock()
 	p.domains = domains
 	p.domainLabels = maxLabels(domains)
@@ -500,19 +510,41 @@ func (p *Proxy) setEdgeHeaders(h http.Header, r *http.Request) {
 	}
 }
 
+// errorHandler answers a request the app could not. It must always write something: a
+// handler that returns silently is answered with an empty 200 by the server.
 func (p *Proxy) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	if err == context.Canceled {
-		return
-	}
-	// Ignore some errors like in Node.js
-	if strings.Contains(err.Error(), "connection reset by peer") {
-		return
+	revoked := errors.Is(context.Cause(r.Context()), errClientAuthEnded)
+	if errors.Is(err, context.Canceled) && !revoked {
+		return // the client is gone
 	}
 
-	log.Printf("Proxy error for %s: %v", r.Host, err)
+	id := r.Header.Get("X-Request-ID")
+	log.Printf("Proxy error for %s (request %s): %v", logSafe(r.Host), logSafe(id), err)
 	p.setEdgeHeaders(w.Header(), r)
-	w.WriteHeader(http.StatusBadGateway)
-	w.Write([]byte("Bad Gateway"))
+	host := requestHost(r)
+	p.mu.RLock()
+	site, _ := p.resolveDomain(host)
+	p.mu.RUnlock()
+	kind := upstreamFailure(err)
+	if revoked {
+		kind = errorpage.CertificateRequired
+	}
+	p.writeError(w, r, host, site, kind, errorpage.Options{RequestID: id})
+}
+
+// upstreamFailure tells an app that cannot be reached from one that is too slow and one
+// that broke the exchange. The dial is checked first because a dial can time out too,
+// and an app nobody can connect to is down rather than slow.
+func upstreamFailure(err error) errorpage.Kind {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return errorpage.Unavailable
+	}
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() {
+		return errorpage.Timeout
+	}
+	return errorpage.BadGateway
 }
 
 // Tunnel returns the tunnel manager for lifecycle management.
@@ -546,9 +578,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// ACME HTTP-01 Challenge Intercept
-	// Serve challenge responses on plain HTTP BEFORE any redirect or host validation.
+	// Serve challenge responses BEFORE any redirect, host validation or client certificate check.
 	// Let's Encrypt validates domain ownership via GET http://{domain}/.well-known/acme-challenge/{token}
-	if r.TLS == nil && strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+	// and follows redirects. A CDN that upgrades visitors to HTTPS fetches the token from :443, so
+	// TLS requests are answered too. Only a token ODAC is serving right now matches.
+	if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
 		token := strings.TrimPrefix(r.URL.Path, "/.well-known/acme-challenge/")
 		if token != "" {
 			p.acmeMu.RLock()
@@ -556,6 +590,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p.acmeMu.RUnlock()
 			if exists {
 				w.Header().Set("Content-Type", "text/plain")
+				w.Header().Set("Cache-Control", "no-store")
 				w.WriteHeader(http.StatusOK)
 				w.Write([]byte(keyAuth))
 				return
@@ -577,8 +612,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Security: Strict Host Validation
 	// If the host is not in our configuration, drop the connection immediately (Status 444).
-	// This prevents IP-based scanners from fingerprinting the server.
+	// This prevents IP-based scanners from fingerprinting the server. The exception is a
+	// browser opening a real domain name: its owner pointed DNS here, and a closed
+	// connection would not tell them that no app is connected to it yet.
 	if !exists {
+		if netutil.IsHostname(host) && errorpage.AcceptsHTML(r) {
+			// No edge headers: HSTS would set a policy for a domain ODAC does not serve.
+			errorpage.Write(w, r, errorpage.UnknownDomain, errorpage.Options{Domain: host})
+			return
+		}
 		debugLog("[SECURITY] Unknown host '%s' - rejecting request (anti-scan)", host)
 		dropConnection(w)
 		return
@@ -613,6 +655,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		url := "https://" + targetHost + r.URL.RequestURI()
 		http.Redirect(w, r, url, http.StatusMovedPermanently)
+		return
+	}
+
+	// Before the caches and early hints: a stopped app must not look half alive.
+	if website.Offline {
+		p.setEdgeHeaders(w.Header(), r)
+		p.writeError(w, r, host, website, errorpage.Unavailable, errorpage.Options{})
 		return
 	}
 
@@ -1257,7 +1306,7 @@ func (p *Proxy) revalidateCache(host string, originalReq *http.Request, entry *c
 	website, exists := p.resolveDomain(host)
 	p.mu.RUnlock()
 
-	if !exists {
+	if !exists || website.Offline {
 		return
 	}
 
@@ -1363,7 +1412,7 @@ func (p *Proxy) revalidatePageCache(host string, originalReq *http.Request, entr
 	website, exists := p.resolveDomain(host)
 	p.mu.RUnlock()
 
-	if !exists {
+	if !exists || website.Offline {
 		return
 	}
 

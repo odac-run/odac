@@ -34,6 +34,7 @@ import (
 	"odac/internal/dns/api"
 	"odac/internal/dns/resolver"
 	"odac/internal/netutil"
+	"odac/internal/report"
 )
 
 // fallbackPorts are tried in order when port 53 is unavailable.
@@ -46,6 +47,9 @@ func main() {
 		if w, e := netutil.NewRotateWriter(filepath.Join(home, ".odac", "logs", "dns.log"), 50*1024*1024); e == nil {
 			log.SetOutput(w)
 		}
+	}
+	if err := report.Capture(report.DNS); err != nil {
+		log.Printf("[DNS] Crash reports are unavailable: %v", err)
 	}
 	log.Println("[DNS] Starting ODAC DNS Server...")
 

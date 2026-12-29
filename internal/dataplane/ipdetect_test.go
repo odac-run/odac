@@ -132,7 +132,7 @@ func TestPTRBudgetCapsLookups(t *testing.T) {
 
 	set := []IPEntry{{Address: "5.6.7.8"}}
 	start := time.Now()
-	det.lookupPTRs(logx.New("DNS"), set)
+	det.lookupPTRs(context.Background(), logx.New("DNS"), set)
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("lookupPTRs ignored its budget (%v)", elapsed)
 	}

@@ -1,0 +1,32 @@
+{
+ "json_format_version": [
+  1,
+  0
+ ],
+ "smartctl": {
+  "version": [
+   7,
+   5
+  ],
+  "pre_release": false,
+  "svn_revision": "5714",
+  "build_info": "(local build)",
+  "argv": [
+   "smartctl",
+   "--json=c",
+   "--nocheck=standby,3",
+   "--info",
+   "--health",
+   "--attributes",
+   "--log=ssd",
+   "/dev/sdc"
+  ],
+  "messages": [
+   {
+    "string": "/dev/sdc: Unknown USB bridge [0x46f4:0x0001 (0x000)]",
+    "severity": "error"
+   }
+  ],
+  "exit_status": 1
+ }
+}

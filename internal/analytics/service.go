@@ -15,7 +15,6 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,16 +70,6 @@ type Options struct {
 	Geo        *GeoInstaller
 	Spool      *Spool
 	RetryMin   time.Duration
-}
-
-// DisabledByEnv reads ODAC_ANALYTICS: "off", "false", "0" or "no" turn analytics off on
-// this server whatever the hub says; anything else leaves it to the hub.
-func DisabledByEnv(v string) bool {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "off", "false", "0", "no":
-		return true
-	}
-	return false
 }
 
 // persisted is the config store value: what survives a restart.

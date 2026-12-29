@@ -58,8 +58,10 @@ type fakeDocker struct {
 	renames       [][2]string
 	renameErr     error
 
-	fetchHook func() // fires inside FetchRepo
-	buildHook func() // fires inside Build
+	fetchHook func()           // fires inside FetchRepo
+	buildHook func()           // fires inside Build
+	buildDirs []string         // sourceDir of each Build call
+	buildTree func(dir string) // sees the tree a Build call was given
 
 	cloneCalls [][2]string // url, branch
 	cloneErr   error
@@ -80,6 +82,14 @@ type fakeDocker struct {
 	retained    map[string]bool // the last RetainImageInfo set
 
 	containers []docker.ContainerInfo
+
+	// Image install seams (image_install_test.go).
+	installs    []installCall
+	installed   docker.InstalledImage
+	installErr  error
+	installHook func()
+	seeded      [][]docker.Mount
+	seedErr     error
 
 	networksResult docker.SetNetworksResult
 	networksCalls  [][]string // SetNetworks targets, name first
@@ -223,6 +233,7 @@ func (f *fakeDocker) RemoveImage(imageName string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removedImages = append(f.removedImages, imageName)
+	delete(f.images, imageName)
 }
 
 func (f *fakeDocker) PruneDanglingImages() {
@@ -346,6 +357,25 @@ func (f *fakeDocker) EnsureNetworks(names []string) error {
 
 func (f *fakeDocker) EnsureImage(string, io.Writer) error { return nil }
 
+func (f *fakeDocker) InstallImage(ref string, opts docker.InstallOptions) (docker.InstalledImage, error) {
+	f.mu.Lock()
+	f.installs = append(f.installs, installCall{ref: ref, fresh: opts.Fresh, shared: opts.Shared})
+	hook := f.installHook
+	info, err := f.installed, f.installErr
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return info, err
+}
+
+func (f *fakeDocker) SeedVolumes(_, _ string, mounts []docker.Mount) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seeded = append(f.seeded, mounts)
+	return f.seedErr
+}
+
 func (f *fakeDocker) StatPathIsDir(name, containerPath string) (bool, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -381,9 +411,13 @@ func (f *fakeDocker) FetchRepo(url, branch, _, _, commitSha string, _ docker.Bui
 	return head, nil
 }
 
-func (f *fakeDocker) Build(_, imageName, _, runtimeVersion string, _ docker.BuildLog) (docker.Runtime, error) {
+func (f *fakeDocker) Build(sourceDir, imageName, _, runtimeVersion string, _ docker.BuildLog) (docker.Runtime, error) {
 	f.mu.Lock()
 	f.buildCalls = append(f.buildCalls, imageName)
+	f.buildDirs = append(f.buildDirs, sourceDir)
+	if f.buildTree != nil {
+		f.buildTree(sourceDir)
+	}
 	f.buildOverrides = append(f.buildOverrides, runtimeVersion)
 	hook := f.buildHook
 	err := f.buildErr
@@ -465,12 +499,16 @@ type fakeProxy struct {
 	mu     sync.Mutex
 	syncs  int
 	purges []any
+	onSync func() // what a real sync would read from the config
 }
 
 func (f *fakeProxy) SyncConfig() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.syncs++
+	if f.onSync != nil {
+		f.onSync()
+	}
 }
 
 func (f *fakeProxy) PurgeCacheForApp(appID any) {
@@ -631,6 +669,7 @@ func newFixture(t *testing.T, apps any) *fixture {
 		defer fx.probeMu.Unlock()
 		return fx.httpPorts[port]
 	}
+	fx.m.portOpen = func(string, int, time.Duration) bool { return false }
 	fx.m.Init()
 	return fx
 }

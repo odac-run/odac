@@ -245,6 +245,11 @@ func (m *Manager) scheduleBackup(ctx context.Context, jobs []settings.JobView, n
 				}
 				continue
 			}
+		} else if until := m.settleWait(c.job, now); !until.IsZero() {
+			if until.Before(*next) {
+				*next = until
+			}
+			continue
 		}
 		pick = c
 		break
@@ -298,6 +303,7 @@ func (m *Manager) startBackup(ctx context.Context, c candidate, now time.Time) {
 	}
 	m.backupSlot = true
 	m.busy[c.job.Target] = KindBackup
+	delete(m.settling, c.job.ID)
 	m.workers.Add(1)
 	m.mu.Unlock()
 	started := false

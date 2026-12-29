@@ -36,7 +36,10 @@ import (
 	"odac/internal/hub"
 	"odac/internal/logx"
 	"odac/internal/proxy/analytics/geoip"
+	"odac/internal/report"
+	reportservice "odac/internal/report/service"
 	"odac/internal/serverid"
+	"odac/internal/source"
 	"odac/internal/sysinfo"
 	"odac/internal/system"
 	"odac/internal/system/swap"
@@ -45,6 +48,9 @@ import (
 
 func main() {
 	log := logx.New("Server")
+	if err := report.Capture(report.Server); err != nil {
+		log.Warn("Crash reports are unavailable:", err.Error())
+	}
 
 	baseDir := config.DefaultBaseDir()
 	// A restore of ODAC's own state staged on the last run is swapped in
@@ -73,6 +79,14 @@ func main() {
 	if err != nil {
 		log.Error("Server identity unavailable, backups are disabled:", err.Error())
 	}
+
+	// Started this early to read what a crash before Init leaves behind.
+	reports := reportservice.New(cfg, config.EnvOff(os.Getenv("ODAC_REPORTS")), report.Options{
+		BaseDir:   baseDir,
+		OS:        sysinfo.HostPlatform(),
+		OSVersion: osVersion(sysinfo.LinuxDistro()),
+	})
+	reports.Start()
 
 	// Docker client (Container.js port). Availability is probed once here,
 	// exactly like Node's constructor-time ping; a docker-less host keeps a
@@ -103,7 +117,7 @@ func main() {
 	// until the Hub sends analytics.config.
 	analyticsSvc := analytics.New(cfg, proxySvc, analytics.Options{
 		BaseDir:  baseDir,
-		Disabled: analytics.DisabledByEnv(os.Getenv("ODAC_ANALYTICS")),
+		Disabled: config.EnvOff(os.Getenv("ODAC_ANALYTICS")),
 		Linked:   func() bool { return hubLinked(cfg) },
 		Verify:   geoip.Verify,
 	})
@@ -140,6 +154,7 @@ func main() {
 	var appMgr *appmgr.Manager
 	if containers != nil {
 		appMgr = appmgr.New(cfg, filepath.Join(baseDir, "logs"), appmgr.Deps{
+			Sources: sourceFetcher(log),
 			Docker:  containers,
 			Api:     apiSrv,
 			Proxy:   proxySvc,
@@ -180,14 +195,16 @@ func main() {
 		hubURL = hub.DefaultURL
 	}
 	hubDeps := hub.Deps{
-		DNS:       dnsSvc,
-		Domain:    domainSvc,
-		MTLS:      mtlsSvc,
-		Proxy:     proxySvc,
-		Mail:      mailSvc,
-		Analytics: analyticsSvc,
-		SysInfo:   sysInfo.Get,
-		SysStats:  sysInfo.Stats,
+		DNS:        dnsSvc,
+		Domain:     domainSvc,
+		MTLS:       mtlsSvc,
+		Proxy:      proxySvc,
+		Mail:       mailSvc,
+		Analytics:  analyticsSvc,
+		Report:     reports,
+		SysInfo:    sysInfo.Get,
+		SysStats:   sysInfo.Stats,
+		DiskHealth: sysInfo.DiskHealth,
 		SysUpdate: func() (any, error) {
 			r, err := upd.Start()
 			if err != nil {
@@ -252,7 +269,7 @@ func main() {
 	sys := system.New(cfg, svc, upd)
 	upd.SetSystem(sys) // closes the System↔Updater cycle (rollback re-Init)
 
-	registerActions(apiSrv, sys, upd, dnsSvc, mailSvc, appMgr, domainSvc, mtlsSvc, sslSvc, hubSvc)
+	registerActions(apiSrv, sys, upd, dnsSvc, mailSvc, appMgr, domainSvc, mtlsSvc, sslSvc, hubSvc, reports)
 	if backupSvc != nil {
 		registerBackupActions(apiSrv, backupSvc, hubSvc)
 	}
@@ -271,7 +288,27 @@ func main() {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
-	os.Exit(awaitShutdown(log, sig, hubStopTimeout, hubSvc.Stop, analyticsSvc.Stop))
+	os.Exit(awaitShutdown(log, sig, hubStopTimeout, hubSvc.Stop, analyticsSvc.Stop, reports.Stop))
+}
+
+// osVersion is the host distribution as an error report names it, "ubuntu 24.04", or ""
+// where there is none.
+func osVersion(distro map[string]any) string {
+	id, _ := distro["id"].(string)
+	version, _ := distro["version"].(string)
+	return strings.ToLower(strings.TrimSpace(id + " " + version))
+}
+
+// sourceFetcher downloads uploads from the configured edge. A malformed
+// address disables uploads instead of falling back to the production edge,
+// which would only answer that it knows no such upload.
+func sourceFetcher(log *logx.Logger) appmgr.SourceFetcher {
+	base, err := source.ParseEdgeURL(os.Getenv(source.EdgeURLEnv))
+	if err != nil {
+		log.Error("Uploads are disabled, "+source.EdgeURLEnv+" is not usable:", err.Error())
+		return nil
+	}
+	return source.NewFetcher(base)
 }
 
 // hubLinked reports whether the server holds Hub credentials, so analytics
@@ -337,7 +374,7 @@ func (h hubContainers) CreateTerminalSession(appName string, opts docker.Termina
 
 // registerActions wires the full contract-0.1 action table (complete as of
 // task 3.7 — every action in Node's Api.js #commands is registered).
-func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Updater, dnsSvc *dataplane.DNS, mailSvc *dataplane.Mail, appMgr *appmgr.Manager, domainSvc *domains.Domain, mtlsSvc *domains.MTLS, sslSvc *domains.SSL, hubSvc *hub.Hub) {
+func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Updater, dnsSvc *dataplane.DNS, mailSvc *dataplane.Mail, appMgr *appmgr.Manager, domainSvc *domains.Domain, mtlsSvc *domains.MTLS, sslSvc *domains.SSL, hubSvc *hub.Hub, reports *reportservice.Service) {
 	res := func(r api.Result) (*api.Result, error) { return &r, nil }
 
 	apiSrv.Register("auth", func(a api.Args, _ api.Progress) (*api.Result, error) {
@@ -425,6 +462,15 @@ func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Update
 	apiSrv.Register("domain.list", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(domainSvc.List(a.At(0)))
 	})
+	apiSrv.Register("domain.errorpage.reset", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(domainSvc.ResetErrorPage(a.At(0)))
+	})
+	apiSrv.Register("domain.errorpage.set", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(domainSvc.SetErrorPage(a.At(0), a.At(1)))
+	})
+	apiSrv.Register("domain.errorpage.show", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(domainSvc.ShowErrorPage(a.At(0)))
+	})
 	apiSrv.Register("domain.mtls.set", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(mtlsSvc.Set(a.At(0), a.At(1), a.At(2)))
 	})
@@ -450,6 +496,12 @@ func registerActions(apiSrv *api.Server, sys *system.System, upd *updater.Update
 	// Local API only too: removing a CA destroys a key, the operator's decision.
 	apiSrv.Register("domain.mtls.ca.remove", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(mtlsSvc.RemoveCA(a.Caller(), a.At(0), a.At(1)))
+	})
+	apiSrv.Register("report.config", func(a api.Args, _ api.Progress) (*api.Result, error) {
+		return res(reports.Configure(a.At(0)))
+	})
+	apiSrv.Register("report.list", func(api.Args, api.Progress) (*api.Result, error) {
+		return res(reports.List())
 	})
 	apiSrv.Register("ssl.renew", func(a api.Args, _ api.Progress) (*api.Result, error) {
 		return res(sslSvc.Renew(a.At(0)))

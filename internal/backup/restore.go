@@ -48,8 +48,9 @@ type AppControl interface {
 	// the original (published ports, host networking, devices, the API
 	// grant), its links renamed through renames and its template group
 	// set to group. source is the app's name in the run and local says
-	// the run is this server's own. It reports what it dropped.
-	CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string) ([]string, error)
+	// the run is this server's own. stored says whether the run holds
+	// the file mounted at a container path. It reports what it dropped.
+	CreateRestoredApp(def map[string]any, source, name string, local bool, renames map[string]string, group string, stored func(container string) bool) ([]string, error)
 	// DeleteRestoredApp removes an app a failed restore created, with its
 	// directory.
 	DeleteRestoredApp(name string) error
@@ -1116,7 +1117,8 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 				g, _ = tpl["group"].(string)
 				g += "-" + group
 			}
-			dropped, err := ctl.CreateRestoredApp(ap.def, ap.source, ap.name, local, renames, g)
+			dropped, err := ctl.CreateRestoredApp(ap.def, ap.source, ap.name, local, renames, g,
+				func(container string) bool { return ap.hasDir(consistency.FileName(container)) })
 			if err != nil {
 				return fmt.Errorf("backup: create app %s: %w", ap.name, err)
 			}
@@ -1187,7 +1189,7 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 				return err
 			}
 			dest := v.Path
-			if v.Mode == modeReplace {
+			if v.Mode == modeReplace || v.File {
 				dest = v.staging()
 			}
 			if err := m.restoreDir(ctx, p.access, p.req.Target, snap.ID, dest); err != nil {
@@ -1202,6 +1204,11 @@ func (m *Manager) restoreApps(ctx context.Context, p *restorePlan, work string) 
 	for _, ap := range p.apps {
 		for _, v := range ap.volumes {
 			if v.Mode == modeNew {
+				if v.File {
+					if err := v.moveIn(); err != nil {
+						return fmt.Errorf("backup: put a mounted file of %s in place: %w", ap.name, err)
+					}
+				}
 				v.Phase = volIn
 				continue
 			}
@@ -1374,9 +1381,12 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 			}
 		}
 	}
-	used := map[string]bool{}
+	// All of them first: whether one lies in another is asked below, and every
+	// later lookup by host path (a dump's file, ClickHouse's parts) must find a
+	// volume under the same name.
+	seen := make([]string, len(ap.app.Volumes)) // as the record names them, for Sees
 	for i, v := range ap.app.Volumes {
-		name := consistency.DirName(v.Container)
+		seen[i] = v.Host
 		path := filepath.Clean(v.Host)
 		switch {
 		case root == "" || within(path, root):
@@ -1392,11 +1402,52 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 				path = filepath.Join(r, filepath.Base(path))
 			}
 		}
-		// Every later lookup by host path (a dump's file, ClickHouse's
-		// parts) must find this volume under the same name.
 		ap.app.Volumes[i].Host = path
+	}
+	used := map[string]bool{}
+	for i, v := range ap.app.Volumes {
+		name := consistency.DirName(v.Container)
+		path := v.Host
 		vj := &volumeJob{App: ap.name, Path: path, Root: root, source: name}
+		file := consistency.FileName(v.Container)
 		switch {
+		case ap.hasDir(file):
+			used[file] = true
+			restored, emptied := false, false
+			for _, o := range outerVolumes(path, ap.app.Volumes, i) {
+				if fresh[o.Container] {
+					emptied = true
+				} else if ap.hasDir(consistency.DirName(o.Container)) {
+					restored = true
+				}
+			}
+			if restored {
+				// The volume it lies in brings it back.
+				continue
+			}
+			if emptied {
+				// A database initializes only an empty directory.
+				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("%s lies in the directory the database is loaded into and is not restored", strings.TrimSuffix(v.Container, ":ro")))
+				continue
+			}
+			if m.cfg.Sees != nil && !m.cfg.Sees(seen[i]) {
+				// The helper would write the engine's file, and the swap
+				// would look for it in this server's own file system.
+				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("%s is outside what this server can reach and is not restored", strings.TrimSuffix(v.Container, ":ro")))
+				continue
+			}
+			vj.File, vj.source = true, file
+			vj.Mode, vj.Staging, vj.Keep = modeReplace, fmt.Sprintf("%s-%d", tag, i), fmt.Sprintf("%s-%d-keep", tag, i)
+			if p.req.Mode == RestoreNewApp {
+				vj.Mode, vj.Keep = modeNew, ""
+			}
+		case m.mountedFile(seen[i]):
+			// A run from before mounted files were stored. A new app's is
+			// the copy it was created with.
+			if p.req.Mode != RestoreNewApp {
+				ap.out.Warnings = append(ap.out.Warnings, fmt.Sprintf("%s is not in the backup and is left as it is", strings.TrimSuffix(v.Container, ":ro")))
+			}
+			continue
 		case fresh[v.Container]:
 			vj.Mode, vj.Keep = modeEmpty, tag+"-keep"
 			if p.req.Mode == RestoreNewApp {
@@ -1433,6 +1484,17 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 		}
 	}
 	return nil
+}
+
+// outerVolumes are the volumes other than the i-th that p lies in.
+func outerVolumes(p string, volumes []consistency.Volume, i int) []consistency.Volume {
+	var out []consistency.Volume
+	for j, v := range volumes {
+		if host := filepath.Clean(v.Host); j != i && v.Host != "" && within(p, host) && p != host {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (ap *appPlan) hasDir(name string) bool {
@@ -1978,13 +2040,12 @@ func (m *Manager) recovered() error {
 
 // addDefinitions writes each app's definition into a private directory and
 // adds it to the app's piece as one more directory snapshot, so an app can
-// be restored as a new one from any of its backups. The returned function
-// removes the directories.
-func (m *Manager) addDefinitions(run, job string, pieces []*piece) func() {
+// be restored as a new one from any of its backups.
+func (m *Manager) addDefinitions(run, job string, pieces []*piece) {
 	if m.cfg.Control == nil {
-		return func() {}
+		return
 	}
-	root := filepath.Join(m.cfg.BaseDir, "backup", "definitions", run)
+	root := m.runDir(run)
 	for _, pc := range pieces {
 		for _, app := range pc.apps {
 			def, ok := m.cfg.Control.AppDefinition(app)
@@ -1999,5 +2060,4 @@ func (m *Manager) addDefinitions(run, job string, pieces []*piece) func() {
 			pc.items = append(pc.items, proto.Item{Source: proto.Source{Job: job, App: app, Name: definitionSource}, Consistency: consistency.Consistent, Dir: dir})
 		}
 	}
-	return func() { os.RemoveAll(root) }
 }

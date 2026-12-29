@@ -31,6 +31,7 @@ import (
 	"odac/internal/api"
 	"odac/internal/applog"
 	"odac/internal/config"
+	"odac/internal/diskspace"
 	"odac/internal/docker"
 	"odac/internal/lang"
 	"odac/internal/logx"
@@ -67,6 +68,8 @@ type Docker interface {
 	SetNetworks(name string, networks []string) docker.SetNetworksResult
 	EnsureNetworks(names []string) error
 	EnsureImage(imageName string, logw io.Writer) error
+	InstallImage(ref string, opts docker.InstallOptions) (docker.InstalledImage, error)
+	SeedVolumes(app, ref string, mounts []docker.Mount) error
 	PullImage(ctx context.Context, ref string, force bool) error
 	ImageMeta(ref string) (docker.ImageMeta, error)
 	TagImage(source, target string) error
@@ -152,6 +155,8 @@ type Deps struct {
 	Hub     Hub
 	Domains DomainDeleter
 	GPUHost GPUHost
+	// Sources downloads uploaded archives; nil refuses app.source.fetch.
+	Sources SourceFetcher
 }
 
 // Manager is the App.js singleton.
@@ -194,6 +199,18 @@ type Manager struct {
 	restoring  map[float64]bool          // app ids a restore holds
 	opSeq      uint64                    // processing locks released so far
 	opEnded    map[float64]uint64        // app id -> opSeq at its last release
+	// imageRetries paces the pulse for apps whose image cannot be had.
+	imageRetries map[float64]imageRetry
+
+	// Uploaded sources (upload_source.go).
+	uploadsHeld  map[string]bool // entries of the uploads directory in use
+	fetches      int             // downloads running
+	sourcesSwept time.Time       // last SweepSources started by the pulse
+
+	// diskMu is apart from mu because measuring a disk can stall.
+	diskMu     sync.Mutex
+	fetchBytes uint64 // disk space running downloads may still take
+	diskFree   func(path string) (free, total uint64, ok bool)
 
 	// Runtime backfill: apps tried this process, failures included, and the
 	// queue its single worker drains.
@@ -205,7 +222,9 @@ type Manager struct {
 	// time.Sleep. deploySwitchDelay is Deploy.js's NODE_ENV!=='test' 5s.
 	// httpProbe answers whether ip:port speaks HTTP (jest mocked the http
 	// module the same way).
-	httpProbe         func(ip string, port int, timeout time.Duration, method string) bool
+	httpProbe func(ip string, port int, timeout time.Duration, method string) bool
+	// portOpen answers whether ip:port accepts a TCP connection.
+	portOpen          func(ip string, port int, timeout time.Duration) bool
 	sleep             func(time.Duration)
 	pollInterval      time.Duration // #pollForPort retry (1s)
 	scanPortInterval  time.Duration // #scanAndSaveHttpStatus port wait (500ms)
@@ -259,15 +278,20 @@ func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
 		dlog:     logx.New("App.Deploy"),
 		deps:     deps,
 
-		processing: map[float64]bool{},
-		creating:   map[string]bool{},
-		netFollow:  map[float64]bool{},
-		logStreams: map[string]*runtimeStream{},
-		loggers:    map[string]*applog.Logger{},
+		processing:   map[float64]bool{},
+		creating:     map[string]bool{},
+		imageRetries: map[float64]imageRetry{},
+		netFollow:    map[float64]bool{},
+		logStreams:   map[string]*runtimeStream{},
+		loggers:      map[string]*applog.Logger{},
+
+		uploadsHeld: map[string]bool{},
+		diskFree:    diskspace.Of,
 
 		runtimeTried: map[float64]bool{},
 
 		httpProbe:         realHTTPProbe,
+		portOpen:          realPortOpen,
 		sleep:             time.Sleep,
 		pollInterval:      time.Second,
 		scanPortInterval:  500 * time.Millisecond,
@@ -355,6 +379,9 @@ func (m *Manager) Check() {
 	var pulses []pulse
 	var interrupted []float64
 
+	// The first pulse sweeps too, which is the sweep at startup.
+	m.sweepSourcesDue(time.Now())
+
 	if m.deps.Docker.Available() {
 		m.socketSweep.Do(func() { m.spawn(m.SweepProxySockets) })
 	}
@@ -432,6 +459,7 @@ func (m *Manager) Check() {
 		busy := m.processing[p.id] || m.creating[p.name]
 		hasStream := m.logStreams[p.name] != nil
 		tried := m.runtimeTried[p.id]
+		waiting := time.Now().Before(m.imageRetries[p.id].at)
 		m.mu.Unlock()
 		if busy {
 			continue
@@ -466,7 +494,9 @@ func (m *Manager) Check() {
 		// synchronously (Node's pre-await section of #run) so back-to-back
 		// pulses cannot double-start the app.
 		shouldRun := false
-		if !isRunning && p.status == "running" {
+		if waiting {
+			// Its image just failed to come down, see stopRetrying.
+		} else if !isRunning && p.status == "running" {
 			m.log.Log("App %s is not running. Restarting...", p.name)
 			shouldRun = true
 		} else if !isRunning && p.status != "stopped" && p.status != "errored" && p.status != "starting" && p.status != "installing" {

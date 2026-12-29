@@ -35,6 +35,7 @@ import (
 	"odac/internal/jscanon"
 	"odac/internal/lang"
 	"odac/internal/logx"
+	"odac/internal/report"
 )
 
 // DefaultURL is the production Hub endpoint; ODAC_HUB_URL overrides.
@@ -57,6 +58,7 @@ type AppService interface {
 	SetPorts(id any, portsPayload []any, payloadOK bool) *api.Result
 	SetVolumes(id any, volumes []any, payloadOK bool) *api.Result
 	Redeploy(payload appmgr.RedeployPayload) *api.Result
+	FetchSource(payload appmgr.SourceFetchPayload) *api.Result
 	SetImage(payload appmgr.ImageSetPayload) appmgr.ImageSetResult
 	Rollback(payload appmgr.RollbackPayload) appmgr.RollbackResult
 	Restart(id any) *api.Result
@@ -70,6 +72,8 @@ type DNSService interface {
 	Record(args ...map[string]any)
 	Delete(args ...map[string]any)
 	List(domainArg any) api.Result
+	SetNameservers(domainArg, hostsArg any) api.Result
+	CheckNameservers(domainArg any) api.Result
 }
 
 // DomainService is the slice of domains.Domain the command table calls.
@@ -148,6 +152,19 @@ type AnalyticsService interface {
 	Ack(payload any) api.Result
 }
 
+// ReportService is the slice of internal/report/service the command table calls.
+type ReportService interface {
+	// Configure applies report.config and returns the owner's consent.
+	Configure(payload any) api.Result
+	// List returns the reports the server holds and the last ones it sent.
+	List() api.Result
+	// SendBatch hands the batch that is due to send, which reports whether the
+	// link took it.
+	SendBatch(send func(id, body string) bool)
+	// Ack takes report.ack for a batch that arrived.
+	Ack(payload any) api.Result
+}
+
 // MailService is the slice of dataplane.Mail the command table calls.
 // Send is left out: mail sending stays on the local API.
 type MailService interface {
@@ -187,9 +204,13 @@ type Deps struct {
 	Mail      MailService
 	Container ContainerService
 	Analytics AnalyticsService
+	Report    ReportService
 	SysInfo   func() jscanon.Obj
 	SysStats  func() jscanon.Obj
-	SysUpdate func() (any, error)
+	// DiskHealth reads the physical disks' SMART data, one entry per disk. It
+	// may take minutes, and is empty when there is nothing to report.
+	DiskHealth func() []any
+	SysUpdate  func() (any, error)
 }
 
 // command mirrors one entry of Node's this.commands table.
@@ -399,6 +420,7 @@ func (h *Hub) executeTask(name string) {
 func runFn(fn func(payload any) (any, error), payload any) (result any, err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			report.Recovered(r)
 			err = fmt.Errorf("%v", r)
 		}
 	}()
@@ -917,6 +939,7 @@ func (h *Hub) buildCommands() {
 				Token:      str(m["token"]),
 				Branch:     str(m["branch"]),
 				CommitSha:  str(m["commitSha"]),
+				Source:     str(m["source"]),
 				Runtime:    rt,
 				HasRuntime: hasRuntime,
 			}), nil
@@ -1021,6 +1044,22 @@ func (h *Hub) buildCommands() {
 			return api.Res(true, h.deps.SysStats()), nil
 		},
 		interval: 60 * time.Second,
+	})
+	// Not among onConnect's tasks: those run one after another, and a slow disk
+	// would hold up the rest. Its first round comes from Check, on its own
+	// goroutine.
+	h.register("disk.health", &command{
+		fn: func(any) (any, error) {
+			if h.deps.DiskHealth == nil {
+				return nil, nil
+			}
+			disks := h.deps.DiskHealth()
+			if len(disks) == 0 {
+				return nil, nil
+			}
+			return api.Res(true, disks), nil
+		},
+		interval: 60 * time.Minute,
 	})
 	h.register("app.logs.on", &command{fn: h.logsOn})
 	h.register("app.logs.off", &command{fn: h.logsOff})
@@ -1143,6 +1182,81 @@ func (h *Hub) buildCommands() {
 		triggers: []string{"app.list", "app.stats"},
 	})
 	h.registerAnalytics()
+	// Hub only: the local API has no upload to hand over. It changes no app, so
+	// it triggers nothing. No address is read from the payload, see
+	// internal/hub/AGENTS.md.
+	h.register("app.source.fetch", &command{
+		fn: withApp(func(p any) (any, error) {
+			m := pmap(p)
+			size, _ := m["size"].(float64)
+			return h.deps.App.FetchSource(appmgr.SourceFetchPayload{
+				ID:    str(m["source"]),
+				Token: str(m["token"]),
+				Size:  int64(size),
+				File:  str(m["file"]),
+			}), nil
+		}),
+	})
+	h.register("dns.ns.set", &command{
+		fn: func(p any) (any, error) {
+			m := pmap(p)
+			return h.deps.DNS.SetNameservers(m["domain"], m["hosts"]), nil
+		},
+		triggers: []string{"dns.list"},
+	})
+	h.register("dns.ns.check", &command{
+		fn: func(p any) (any, error) {
+			return h.deps.DNS.CheckNameservers(pmap(p)["domain"]), nil
+		},
+	})
+	h.registerReport()
+}
+
+// registerReport appends the error report commands at the end of the pinned
+// table. report.batch is a task that sends its one batch itself, like
+// analytics.batch.
+func (h *Hub) registerReport() {
+	with := func(fn func(r ReportService, payload any) (any, error)) func(payload any) (any, error) {
+		if h.deps.Report == nil {
+			return func(any) (any, error) { return nil, errors.New("Error reports are not available") }
+		}
+		return func(p any) (any, error) { return fn(h.deps.Report, p) }
+	}
+	every := time.Duration(0)
+	if h.deps.Report != nil {
+		every = 60 * time.Second
+	}
+	h.register("report.batch", &command{
+		fn: with(func(r ReportService, _ any) (any, error) {
+			r.SendBatch(func(id, body string) bool {
+				return h.sendSigned("report.batch", batchEnvelope(report.BatchVersion, id, body))
+			})
+			return nil, nil
+		}),
+		interval: every,
+	})
+	h.register("report.ack", &command{
+		fn: with(func(r ReportService, p any) (any, error) { return r.Ack(p), nil }),
+	})
+	h.register("report.config", &command{
+		fn: with(func(r ReportService, p any) (any, error) { return r.Configure(p), nil }),
+	})
+	h.register("report.list", &command{
+		fn: with(func(r ReportService, _ any) (any, error) { return r.List(), nil }),
+	})
+}
+
+// batchEnvelope is the message data of a gzipped batch.
+func batchEnvelope(version int, id, body string) jscanon.Obj {
+	return jscanon.Obj{
+		{K: "result", V: true},
+		{K: "data", V: jscanon.Obj{
+			{K: "v", V: version},
+			{K: "id", V: id},
+			{K: "enc", V: "gzip"},
+			{K: "body", V: body},
+		}},
+	}
 }
 
 // registerAnalytics appends the analytics commands (ANALYTICS_PLAN.md §9.5 to
@@ -1167,15 +1281,7 @@ func (h *Hub) registerAnalytics() {
 	h.register("analytics.batch", &command{
 		fn: with(func(a AnalyticsService, _ any) (any, error) {
 			a.SendBatches(func(id, body string) bool {
-				return h.sendSigned("analytics.batch", jscanon.Obj{
-					{K: "result", V: true},
-					{K: "data", V: jscanon.Obj{
-						{K: "v", V: 1},
-						{K: "id", V: id},
-						{K: "enc", V: "gzip"},
-						{K: "body", V: body},
-					}},
-				})
+				return h.sendSigned("analytics.batch", batchEnvelope(1, id, body))
 			})
 			return nil, nil
 		}),
