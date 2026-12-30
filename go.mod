@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	blitiri.com.ar/go/spf v1.6.0
-	github.com/andybalholm/brotli v1.2.0
+	github.com/andybalholm/brotli v1.2.7
 	github.com/coder/websocket v1.8.15
 	github.com/containerd/errdefs v1.0.0
 	github.com/distribution/reference v0.6.0
