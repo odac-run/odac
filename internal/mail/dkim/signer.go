@@ -79,12 +79,10 @@ func (s *Signer) Sign(from string, body []byte) ([]byte, error) {
 
 	// Sign the message
 	opts := &dkim.SignOptions{
-		Domain:   signingDomain,
-		Selector: selector,
-		Signer:   key,
-		HeaderKeys: []string{
-			"from", "to", "subject", "date", "message-id",
-		},
+		Domain:     signingDomain,
+		Selector:   selector,
+		Signer:     key,
+		HeaderKeys: signedHeaders(body),
 	}
 
 	var signed bytes.Buffer
@@ -96,6 +94,33 @@ func (s *Signer) Sign(from string, body []byte) ([]byte, error) {
 
 	log.Printf("[DKIM] Message signed for domain %s (selector: %s)", signingDomain, selector)
 	return signed.Bytes(), nil
+}
+
+// signedHeaders returns the header fields the signature of msg covers. The
+// unsubscribe fields are covered because RFC 8058 section 4 requires it: without
+// it a mail client may hide its own unsubscribe button. They are
+// listed once per occurrence and never when absent: naming an absent field
+// makes the signature fail as soon as someone adds it, which a mailing list
+// does with exactly these when it passes a message on.
+func signedHeaders(msg []byte) []string {
+	keys := []string{"from", "to", "subject", "date", "message-id"}
+	for len(msg) > 0 {
+		line, rest, _ := bytes.Cut(msg, []byte("\n"))
+		msg = rest
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 {
+			break // end of the header
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			continue // folded value of the previous field
+		}
+		name, _, _ := bytes.Cut(line, []byte(":"))
+		switch key := strings.ToLower(string(bytes.TrimSpace(name))); key {
+		case "list-unsubscribe", "list-unsubscribe-post":
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 // ClearCache removes cached private keys, forcing reload on next sign.
