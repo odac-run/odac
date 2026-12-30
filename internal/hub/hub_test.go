@@ -1747,6 +1747,7 @@ func TestCommandTableOrder(t *testing.T) {
 		"analytics.config", "analytics.batch", "analytics.ack",
 		"app.source.fetch", "dns.ns.set", "dns.ns.check",
 		"report.batch", "report.ack", "report.config", "report.list",
+		"command.result",
 	}
 	if len(fx.h.order) != len(want) {
 		t.Fatalf("command table has %d entries, want %d\n%v", len(fx.h.order), len(want), fx.h.order)

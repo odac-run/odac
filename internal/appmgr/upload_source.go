@@ -513,7 +513,7 @@ func (m *Manager) stagedCodeSource(name, id string, running map[string]any) (*co
 		return gone()
 	}
 	if !m.holdUpload(id) {
-		return nil, res(false, __("This upload is already being processed."))
+		return nil, busyRefusal(__("This upload is already being processed."))
 	}
 	staged, err := m.readStaged(id)
 	if err != nil {
@@ -554,6 +554,10 @@ func (m *Manager) stagedCodeSource(name, id string, running map[string]any) (*co
 		if stored && !keep && (running == nil || running["sha256"] != upload["sha256"]) {
 			removeArchive(appDir, upload)
 		}
+		// A failed deploy can be retried with the file for sourceTTL from
+		// now, however long the build took. Gone already when it is live.
+		now := time.Now()
+		_ = os.Chtimes(stagedDir, now, now)
 		m.releaseUpload(id)
 	}
 	return src, nil

@@ -220,6 +220,10 @@ type command struct {
 	interval    time.Duration
 	hasInterval bool // configure() eligibility survives interval=0
 	lastRun     time.Time
+	// long marks a command that can outlive the socket it came on; it is
+	// remembered by request id (operations.go). With once, the same request
+	// id never runs it a second time.
+	long, once bool
 }
 
 // Hub mirrors the Hub.js singleton.
@@ -246,6 +250,8 @@ type Hub struct {
 	commands map[string]*command
 	order    []string
 	logSubs  map[string]func()
+
+	ops operations
 }
 
 // New wires a Hub against baseURL (pass DefaultURL or the ODAC_HUB_URL
@@ -262,6 +268,7 @@ func New(cfg *config.Store, baseURL string, deps Deps) *Hub {
 		commands: map[string]*command{},
 		logSubs:  map[string]func(){},
 	}
+	h.ops.now = func() time.Time { return h.now() }
 	// HUB_URL.replace(/^http/, 'ws') + '/ws'
 	h.wsURL = "ws" + strings.TrimPrefix(h.baseURL, "http") + "/ws"
 	h.postJSON = defaultPostJSON
@@ -446,6 +453,22 @@ func (h *Hub) processCommand(action string, payload any, requestID any) {
 		return
 	}
 
+	opID := ""
+	if cmd.long {
+		opID, _ = requestID.(string)
+	}
+	if opID != "" {
+		switch state, result := h.ops.begin(opID, cmd.once); state {
+		case operationRunning:
+			h.log.Log("Command %s is still running, its answer follows", action)
+			return
+		case operationDone:
+			h.log.Log("Command %s already ran, answering again", action)
+			h.sendCommandResponse(requestID, result)
+			return
+		}
+	}
+
 	h.log.Log("Processing command: %s", action)
 
 	h.mu.Lock()
@@ -457,20 +480,27 @@ func (h *Hub) processCommand(action string, payload any, requestID any) {
 	result, err := runFn(cmd.fn, payload)
 	if err != nil {
 		h.log.Log("Command execution failed: %s", err.Error())
-		if jsTruthy(requestID) {
-			h.sendCommandResponse(requestID, cmdResult{
-				success: false, hasSuccess: true,
-				message: err.Error(), hasMessage: true,
-			})
-		}
+		h.answer(opID, requestID, cmdResult{
+			success: false, hasSuccess: true,
+			message: err.Error(), hasMessage: true,
+		})
 		return
 	}
 
-	if jsTruthy(requestID) {
-		h.sendCommandResponse(requestID, normalizeResult(result))
-	}
+	h.answer(opID, requestID, normalizeResult(result))
 	for _, task := range cmd.triggers {
 		h.triggerSync(task)
+	}
+}
+
+// answer sends a command's result. A long command's is stored first, so a Cloud
+// that asks after a lost answer never finds the operation still running.
+func (h *Hub) answer(opID string, requestID any, r cmdResult) {
+	if opID != "" {
+		h.ops.finish(opID, r)
+	}
+	if jsTruthy(requestID) {
+		h.sendCommandResponse(requestID, r)
 	}
 }
 
@@ -544,22 +574,25 @@ func apiCmdResult(r api.Result) cmdResult {
 }
 
 func (h *Hub) sendCommandResponse(requestID any, r cmdResult) {
-	data := jscanon.Obj{{K: "id", V: requestID}}
+	h.sendSignedMessage("command.response", append(jscanon.Obj{{K: "id", V: requestID}}, r.fields()...))
+}
+
+// fields are the members of a command.response beside its id.
+func (r cmdResult) fields() jscanon.Obj {
 	if r.flat != nil {
-		data = append(data, r.flat...)
-		h.sendSignedMessage("command.response", data)
-		return
+		return r.flat
 	}
+	out := jscanon.Obj{}
 	if r.hasSuccess {
-		data = append(data, jscanon.Field{K: "success", V: r.success})
+		out = append(out, jscanon.Field{K: "success", V: r.success})
 	}
 	if r.hasMessage {
-		data = append(data, jscanon.Field{K: "message", V: r.message})
+		out = append(out, jscanon.Field{K: "message", V: r.message})
 	}
 	if r.hasData {
-		data = append(data, jscanon.Field{K: "data", V: r.data})
+		out = append(out, jscanon.Field{K: "data", V: r.data})
 	}
-	h.sendSignedMessage("command.response", data)
+	return out
 }
 
 // sendSignedMessage ports #sendSignedMessage: canonical JSON + HMAC.
@@ -856,6 +889,7 @@ func (h *Hub) buildCommands() {
 	h.register("app.create", &command{
 		fn:       withApp(func(p any) (any, error) { return h.deps.App.Create(api.Operator, p), nil }),
 		triggers: []string{"app.list"},
+		long:     true, // not once: a failed create is tried again under the same id
 	})
 	h.register("app.build_stats", &command{
 		fn: withApp(func(p any) (any, error) {
@@ -930,6 +964,7 @@ func (h *Hub) buildCommands() {
 		triggers: []string{"app.list"},
 	})
 	h.register("app.redeploy", &command{
+		long: true, once: true,
 		fn: withApp(func(p any) (any, error) {
 			m := pmap(p)
 			rt, hasRuntime := m["runtime"]
@@ -1159,6 +1194,7 @@ func (h *Hub) buildCommands() {
 	// Registered after the backup and snapshot commands: the table's
 	// order is pinned, so new commands only ever go at the end.
 	h.register("app.image.set", &command{
+		long: true, once: true,
 		fn: withApp(func(p any) (any, error) {
 			m := pmap(p)
 			return h.deps.App.SetImage(appmgr.ImageSetPayload{
@@ -1171,6 +1207,7 @@ func (h *Hub) buildCommands() {
 		triggers: []string{"app.list", "app.stats"},
 	})
 	h.register("app.rollback", &command{
+		long: true, once: true,
 		fn: withApp(func(p any) (any, error) {
 			m := pmap(p)
 			return h.deps.App.Rollback(appmgr.RollbackPayload{
@@ -1244,6 +1281,9 @@ func (h *Hub) registerReport() {
 	h.register("report.list", &command{
 		fn: with(func(r ReportService, _ any) (any, error) { return r.List(), nil }),
 	})
+	h.register("command.result", &command{fn: func(p any) (any, error) {
+		return map[string]any{"success": true, "data": h.ops.lookup(str(pmap(p)["id"]))}, nil
+	}})
 }
 
 // batchEnvelope is the message data of a gzipped batch.

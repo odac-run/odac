@@ -336,6 +336,12 @@ type RedeployPayload struct {
 	HasRuntime bool
 }
 
+// busyRefusal answers that another operation holds the app: nothing was tried,
+// so the Cloud keeps the deploy queued instead of reporting it as failed.
+func busyRefusal(message string) *api.Result {
+	return res(false, message, map[string]any{"reason": ImageBusy})
+}
+
 // Redeploy ports App.redeploy: provide the code, rebuild and (Blue-Green)
 // restart.
 func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
@@ -386,7 +392,7 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 	}
 
 	if !m.tryLockProcessing(idNum) {
-		return res(false, __("App %s is already being processed.", name))
+		return busyRefusal(__("App %s is already being processed.", name))
 	}
 	defer m.unlockProcessing(idNum)
 	// A marker no operation holds is a switch a restart cut short: until
@@ -405,7 +411,7 @@ func (m *Manager) Redeploy(payload RedeployPayload) *api.Result {
 		return res(false, __("App %s not found.", appName))
 	}
 	if pending {
-		return res(false, __("App %s is already being processed.", name))
+		return busyRefusal(__("App %s is already being processed.", name))
 	}
 
 	// Defense-in-depth: prevent path traversal before destructive fs ops.

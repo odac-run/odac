@@ -426,8 +426,21 @@ func (c *Client) RefreshImage(imageName string, logw io.Writer) error {
 
 // pull streams one image pull, rendering progress into logw the way Node's
 // followProgress did: raw `stream` events verbatim, `status [progress]`
-// lines otherwise.
-func (c *Client) pull(ctx context.Context, imageName string, logw io.Writer) error {
+// lines otherwise. A pull has no time limit of its own, since a large image on a
+// slow line or disk needs long, but one that reports nothing for
+// pullStallTimeout ends with errPullStalled.
+func (c *Client) pull(parent context.Context, imageName string, logw io.Writer) (err error) {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	stall := time.AfterFunc(pullStallTimeout, func() { cancel(errPullStalled) })
+	defer stall.Stop()
+	defer func() {
+		// The engine's error for an aborted pull is a transport error.
+		if err != nil && errors.Is(context.Cause(ctx), errPullStalled) {
+			err = errPullStalled
+		}
+	}()
+
 	rc, err := c.api.ImagePull(ctx, imageName, image.PullOptions{})
 	if err != nil {
 		return err
@@ -448,6 +461,7 @@ func (c *Client) pull(ctx context.Context, imageName string, logw io.Writer) err
 			}
 			return err
 		}
+		stall.Reset(pullStallTimeout)
 		if msg.Error != "" {
 			return errors.New(msg.Error)
 		}

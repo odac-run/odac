@@ -46,8 +46,8 @@ func (e *ImageError) Unwrap() error { return e.Err }
 
 const (
 	// installPullTimeout bounds one pull. A multi-gigabyte image on a slow
-	// line needs long; a registry that drips bytes must still end.
-	installPullTimeout = 30 * time.Minute
+	// line needs hours; a registry that drips bytes must still end.
+	installPullTimeout = 6 * time.Hour
 	// A pull starts with at least pullDiskStart free on the engine's disk
 	// and is cancelled below pullDiskFloor: layers are compressed, so
 	// nothing announced before the pull says how large they unpack.
@@ -66,8 +66,14 @@ const (
 // whether it is still wanted. A variable for the tests.
 var pullWatchInterval = 2 * time.Second
 
+// pullStallTimeout is how long a pull may report nothing. The engine is silent
+// while it verifies and commits a large layer, which a slow disk takes minutes
+// for. A variable for the tests.
+var pullStallTimeout = 15 * time.Minute
+
 var (
 	errPullTimeout   = errors.New("the pull took too long")
+	errPullStalled   = errors.New("the pull stopped making progress")
 	errPullDisk      = errors.New("the disk is nearly full")
 	errPullCancelled = errors.New("the operation was cancelled")
 )
@@ -259,6 +265,9 @@ func (c *Client) boundedPull(ref string, opts InstallOptions) error {
 		return &ImageError{Reason: ImageDisk, Err: cause}
 	case errors.Is(cause, errPullTimeout):
 		return &ImageError{Reason: ImageTimeout, Err: cause}
+	}
+	if errors.Is(err, errPullStalled) {
+		return &ImageError{Reason: ImageTimeout, Err: err}
 	}
 	return &ImageError{Reason: pullReason(err), Err: err}
 }

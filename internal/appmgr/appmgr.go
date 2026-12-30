@@ -237,8 +237,8 @@ type Manager struct {
 	deploySwitchDelay time.Duration // Blue-Green pre-stop drain (5s)
 
 	// app.image.set budgets (image_set.go), fields so tests do not sleep.
-	imageSetBudget     time.Duration // whole operation, pull included (12m)
-	imagePullTimeout   time.Duration // pull alone (8m)
+	imageSetBudget     time.Duration // the switch: snapshot, start, health gate, rollback (12m)
+	imagePullTimeout   time.Duration // the pull, while the old container serves (6h)
 	imageStableFor     time.Duration // continuous running the gate needs (30s)
 	imageHealthTimeout time.Duration // HEALTHCHECK must report healthy within (120s)
 	imageGateInterval  time.Duration // gate probe cadence (1s)
@@ -304,7 +304,7 @@ func New(cfg *config.Store, logsRoot string, deps Deps) *Manager {
 		deploySwitchDelay: 5 * time.Second,
 
 		imageSetBudget:     12 * time.Minute,
-		imagePullTimeout:   8 * time.Minute,
+		imagePullTimeout:   6 * time.Hour,
 		imageStableFor:     30 * time.Second,
 		imageHealthTimeout: 120 * time.Second,
 		imageGateInterval:  time.Second,

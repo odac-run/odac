@@ -332,6 +332,22 @@ func TestRestartRejectsConcurrentProcessing(t *testing.T) {
 	}
 }
 
+// The Cloud keeps a busy deploy queued; any other refusal ends it as failed.
+func TestRedeployOfAHeldAppAnswersBusy(t *testing.T) {
+	fx := newFixture(t, []any{map[string]any{
+		"id": float64(1), "name": "web", "type": "git", "image": "odac-app-web",
+	}})
+	fx.m.mu.Lock()
+	fx.m.processing[1] = true
+	fx.m.mu.Unlock()
+
+	r := fx.m.Redeploy(RedeployPayload{Container: "web", URL: "https://github.com/a/b.git"})
+	data, _ := r.Data.(map[string]any)
+	if r.Status || data["reason"] != ImageBusy {
+		t.Fatalf("r = %+v", r)
+	}
+}
+
 func TestDeleteSweepsGreenCompanions(t *testing.T) {
 	green := "web-green-1751234567890_abcd1234"
 	fx := newFixture(t, []any{map[string]any{

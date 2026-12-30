@@ -37,7 +37,7 @@ Environment variables the image needs are not detected. An app that stops right 
 | `platform` | The image has no version for the server's CPU architecture. |
 | `too_large` | The image's metadata is larger than 1 MB. |
 | `disk` | The disk does not have enough free space. |
-| `timeout` | The download took longer than 30 minutes. |
+| `timeout` | The download made no progress for 15 minutes, or took longer than 6 hours. |
 | `start` | The image is fine, but its container did not start. |
 
 A refused install leaves no app behind.

@@ -264,7 +264,6 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 	}
 
 	target := p.Image
-	deadline := time.Now().Add(m.imageSetBudget)
 	m.log.Log("Changing the image of %s from %s to %s (pull: %v)", name, current, target, p.Pull)
 	m.set(idNum, map[string]any{"status": "updating"})
 	restoreStatus := func() { m.set(idNum, map[string]any{"status": prevStatus}) }
@@ -298,7 +297,7 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 		}
 		restoreStatus()
 	}
-	pullCtx, cancel := context.WithDeadline(context.Background(), minTime(deadline, time.Now().Add(m.imagePullTimeout)))
+	pullCtx, cancel := context.WithTimeout(context.Background(), m.imagePullTimeout)
 	err := m.deps.Docker.PullImage(pullCtx, target, p.Pull)
 	// Read before cancel: the daemon's error for an aborted pull is a
 	// transport error, rarely the context's own.
@@ -329,6 +328,10 @@ func (m *Manager) SetImage(p ImageSetPayload) ImageSetResult {
 		m.log.Log("Image of %s is unchanged (%s)", name, meta.ID)
 		return ImageSetResult{Success: true}
 	}
+
+	// The budget starts here: how long the pull took says nothing about the
+	// time the switch needs.
+	deadline := time.Now().Add(m.imageSetBudget)
 
 	// Step 3: the snapshot, while the old container still serves: after the
 	// pull, so it is as close to the switch as it can be, and done before
@@ -646,13 +649,6 @@ func sentence(s string) string {
 		return s
 	}
 	return s + "."
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
 
 // flushConfig writes the record now instead of on the next autosave: the
