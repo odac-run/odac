@@ -75,11 +75,13 @@ Not counted at all: data requests of SvelteKit (`__data.json`), Remix (`?_data=`
 
 - The visitor's IP address. It is used in memory for the location lookup (and, for a crawler, its country) and the visitor hash, then forgotten; a live request sample holds it in memory only until its location is looked up at the next collection. It is never written to disk and never leaves your server.
 - The full user agent, cookies, request or response headers and bodies, and any query parameter outside the campaign list above.
-- The daily salt. It is generated on your server, stored only there and replaced at midnight UTC; the old one is overwritten, not archived.
+- The daily salt. It is generated on your server, stored only there and replaced at the first request of each new UTC day; the old one is overwritten, not archived.
 
 ## Privacy
 
-Analytics is designed to run without a consent banner under the GDPR: no cookie or other identifier is stored in the visitor's browser, and nothing sent to ODAC Cloud identifies a person. Because the salt changes every day and never leaves your server, the visitor hash cannot be linked from one day to the next, by you or by ODAC. This is also why ODAC does not report new versus returning visitors.
+Analytics stores no cookie or other identifier in the visitor's browser. The visitor hash is pseudonymous, not anonymous: the same visitor of a site keeps the same hash until the salt changes. The salt is replaced every day and never leaves your server, so hashes of different days do not match. This is also why ODAC does not report new versus returning visitors.
+
+You decide on which legal basis you use analytics and how you inform your visitors. Depending on the rules that apply to you and your visitors, that can mean a privacy notice, consent, or both. The lists above say what to describe. You can turn analytics off for a site at any time.
 
 ODAC Cloud processes this data on your behalf, so the location and visitor counts in your dashboard come with the terms you accepted for ODAC Cloud. Location data is provided by [DB-IP](https://db-ip.com) (IP to City Lite, CC BY 4.0).
 
