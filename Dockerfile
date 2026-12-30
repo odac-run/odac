@@ -9,9 +9,13 @@ COPY internal ./internal
 # Builds all seven: odac, odac-server, odac-watchdog, odac-proxy, odac-dns,
 # odac-mail, odac-backup.
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /build/bin/ ./cmd/...
+# The notices of everything linked into them, which the image has to carry too.
+COPY LICENSE ./
+COPY scripts ./scripts
+RUN CGO_ENABLED=0 ./scripts/licenses.sh /build/licenses
 
-# Stage 1: Production Image
-FROM alpine:3.22
+# Stage 1: The operating system the image runs on
+FROM alpine:3.22 AS runtime
 
 LABEL maintainer="emre.red <mail@emre.red>"
 LABEL description="Odac Server - Next-Gen hosting platform with DNS, SSL, Mail & Monitoring"
@@ -32,9 +36,32 @@ RUN apk add --no-cache \
     ca-certificates \
     tzdata
 
+# Stage 2: What the installed packages are licensed under. Alpine ships no license
+# texts, so they come from its SPDX package, in a stage of their own because only the
+# few that apply belong in the image. The commit is the one each package was built
+# from: its sources and patches are found there.
+FROM runtime AS os-licenses
+RUN mkdir -p /licenses/alpine \
+  && awk -F: 'BEGIN { print "Alpine packages in this image: name, version, license, build recipe and sources\n" } \
+       { k = $1; v = substr($0, 3) } \
+       k == "P" { p = v } k == "V" { n = v } k == "L" { l = v } k == "o" { o = v } k == "c" { c = v } \
+       /^$/ && p { printf "%s %s  %s  https://gitlab.alpinelinux.org/alpine/aports/-/tree/%s (%s)\n", p, n, l, c, o; p = "" }' \
+       /lib/apk/db/installed > /licenses/alpine/PACKAGES.txt \
+  && ids=$(sed -n 's/^L://p' /lib/apk/db/installed | sed 's/ AND \| OR \| WITH /\n/g' | tr -d '()' | sort -u) \
+  && apk add --no-cache spdx-licenses-text \
+  && for id in $ids; do \
+       if [ "$id" = Public-Domain ]; then continue; fi; \
+       cp "/usr/share/spdx/text/$id.txt" /licenses/alpine/ || exit 1; \
+     done
+
+# Stage 3: Production Image
+FROM runtime
+
 WORKDIR /app
 
 COPY --from=go-builder /build/bin ./bin
+COPY --from=go-builder /build/licenses /usr/share/licenses/odac
+COPY --from=os-licenses /licenses /usr/share/licenses/odac
 
 # The CLI on PATH (replaces the Node image's `npm link`)
 RUN ln -s /app/bin/odac /usr/local/bin/odac

@@ -227,6 +227,16 @@ docker run -it --rm \
 - **Go Version**: 1.25 (build stage only)
 - **OS**: Alpine Linux (lightweight, secure)
 
+### Licenses
+
+The image carries the license texts of ODAC and of everything in it under
+`/usr/share/licenses/odac`: the Go modules linked into the binaries, with the address
+of their source, and the Alpine packages, with the commit they were built from.
+
+```bash
+docker run --rm odacrun/odac cat /usr/share/licenses/odac/go/MODULES.txt
+```
+
 ### Run Tests
 
 Tests run with the Go toolchain against the source tree (they are not
