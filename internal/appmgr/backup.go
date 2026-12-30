@@ -62,7 +62,9 @@ func configFile(appsPath, host string) bool {
 // container's own state (image id, environment) is the backup manager's to
 // read from the engine. ok is false for an app that does not exist. The
 // config files ODAC wrote from the recipe are volumes like any other: they
-// are written once, when the app is created, and edited since.
+// are written once, when the app is created, and edited since. A volume is
+// named by its path alone: a read-only mark in the name would hide its earlier
+// snapshots from a restore, and a database's directory from the planner.
 func (m *Manager) BackupApp(name string) (consistency.App, bool) {
 	var (
 		out consistency.App
@@ -79,7 +81,7 @@ func (m *Manager) BackupApp(name string) (consistency.App, bool) {
 			out.Cmd = toCmd(app["cmd"])
 			for _, v := range toMounts(app["volumes"]) {
 				if v.Host != "" && v.Container != "" {
-					out.Volumes = append(out.Volumes, consistency.Volume{Host: v.Host, Container: v.Container})
+					out.Volumes = append(out.Volumes, consistency.Volume{Host: v.Host, Container: strings.TrimSuffix(v.Container, ":ro")})
 				}
 			}
 			if app["backup"] != nil {

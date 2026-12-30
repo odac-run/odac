@@ -118,3 +118,35 @@ func TestMountIsFileClassification(t *testing.T) {
 		t.Fatalf("dotted basename with an extension should classify as file")
 	}
 }
+
+// a missing read-only volume is created as what it is, and an existing one
+// keeps its mode and content.
+func TestFixVolumePermissionsReadOnly(t *testing.T) {
+	fx := newFixture(t, []any{})
+	base := filepath.Join(fx.m.appsPath(), "app1")
+	file, dir, kept := filepath.Join(base, "app.yml"), filepath.Join(base, "data"), filepath.Join(base, "kept")
+	if err := os.MkdirAll(kept, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+
+	fx.m.fixVolumePermissions("app1", []docker.Mount{
+		{Host: file, Container: "/etc/app.yml:ro"},
+		{Host: dir, Container: "/data:ro"},
+		{Host: kept, Container: "/kept:ro"},
+		{Host: outside, Container: "/outside:ro"},
+	})
+
+	if fi, err := os.Stat(file); err != nil || fi.IsDir() {
+		t.Fatalf("expected a file at %s: %v", file, err)
+	}
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || fi.Mode().Perm()&0o022 != 0 {
+		t.Fatalf("expected a directory only its owner writes at %s: %v", dir, err)
+	}
+	if fi, err := os.Stat(kept); err != nil || fi.Mode().Perm() != 0o750 {
+		t.Fatalf("the mode of %s changed: %v", kept, err)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("created %s outside the apps directory", outside)
+	}
+}

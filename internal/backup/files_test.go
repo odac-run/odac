@@ -386,3 +386,34 @@ func TestSettlingDoesNotPostponeForever(t *testing.T) {
 		t.Fatalf("record %+v", rec)
 	}
 }
+
+// A run from before the read-only mark left the names has it in the source's
+// name. The volume is the same one, so its data must still find its way back.
+func TestRestoreFindsAReadOnlyVolumeOfAnOlderRun(t *testing.T) {
+	s := newRestoreSetup(t)
+	dir := filepath.Join(s.base, "apps", "db", "assets")
+	writeFile(t, filepath.Join(dir, "a.txt"), "v1", 0o644)
+	s.mount("db", dir, "/srv/assets:ro")
+	s.clock.Add(time.Hour)
+	rec := s.runNow(s.job("j2", "t1", 60, "db"))
+	s.set.mu.Lock()
+	s.set.jobs = nil
+	s.set.mu.Unlock()
+	if rec.Status != StatusOK {
+		t.Fatalf("backup %+v", rec)
+	}
+	writeFile(t, filepath.Join(dir, "a.txt"), "v2", 0o644)
+	s.apps.mu.Lock()
+	vols := s.apps.apps["db"].Volumes
+	vols[len(vols)-1].Container = "/srv/assets"
+	s.apps.mu.Unlock()
+	s.clock.Add(time.Hour)
+	if _, err := s.m.StartRestore(context.Background(), RestoreRequest{Target: "t1", Run: rec.Run, Apps: []string{"db"}, Mode: RestoreInPlace}); err != nil {
+		t.Fatal(err)
+	}
+	res := s.wait()
+	if res.Status != StatusOK || read(t, filepath.Join(dir, "a.txt")) != "v1" {
+		t.Fatalf("%q after %+v", read(t, filepath.Join(dir, "a.txt")), res)
+	}
+	noLeftovers(t, dir)
+}

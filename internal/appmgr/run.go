@@ -755,7 +755,8 @@ func (m *Manager) injectProxyKeys(identity string, env map[string]string) {
 // container-internal /app/... so the fs ops go through the existing bind
 // mount. File-typed volumes (see mountIsFile) are created as an empty file
 // under an existing parent so Docker binds a file, not a directory. name is
-// the app's container, consulted to classify ambiguous mounts.
+// the app's container, consulted to classify ambiguous mounts. A read-only
+// volume is created when missing and otherwise left alone.
 func (m *Manager) fixVolumePermissions(name string, volumes []docker.Mount) {
 	if len(volumes) == 0 {
 		return
@@ -765,9 +766,7 @@ func (m *Manager) fixVolumePermissions(name string, volumes []docker.Mount) {
 	hostRoot := os.Getenv("ODAC_HOST_ROOT")
 
 	for _, vol := range volumes {
-		if strings.HasSuffix(vol.Container, ":ro") {
-			continue // read-only mounts
-		}
+		readOnly := strings.HasSuffix(vol.Container, ":ro")
 		if vol.Host == "" || !filepath.IsAbs(vol.Host) {
 			continue // unresolved or non-absolute host paths
 		}
@@ -775,6 +774,17 @@ func (m *Manager) fixVolumePermissions(name string, volumes []docker.Mount) {
 		fsPath := vol.Host
 		if hostRoot != "" && strings.HasPrefix(fsPath, hostRoot) {
 			fsPath = filepath.Join("/app", fsPath[len(hostRoot):])
+		}
+
+		// A read-only mount keeps the modes it has; only a missing host path is
+		// created, since Docker would create a directory even for a file.
+		if readOnly {
+			if rel, err := filepath.Rel(appsPath, fsPath); err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			if _, err := os.Lstat(fsPath); !os.IsNotExist(err) {
+				continue
+			}
 		}
 
 		if !strings.HasPrefix(filepath.Clean(fsPath), appsPath) {
@@ -795,6 +805,9 @@ func (m *Manager) fixVolumePermissions(name string, volumes []docker.Mount) {
 				}
 				f.Close()
 			}
+			if readOnly {
+				continue
+			}
 			if err := os.Chmod(fsPath, 0o666); err != nil {
 				m.log.Error("FixVolPerms: chmod failed for %s: %s", fsPath, err.Error())
 				continue
@@ -805,6 +818,9 @@ func (m *Manager) fixVolumePermissions(name string, volumes []docker.Mount) {
 
 		if err := os.MkdirAll(fsPath, 0o755); err != nil {
 			m.log.Error("FixVolPerms: chmod failed for %s: %s", fsPath, err.Error())
+			continue
+		}
+		if readOnly {
 			continue
 		}
 		if err := os.Chmod(fsPath, 0o777); err != nil {

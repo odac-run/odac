@@ -1406,7 +1406,7 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 	}
 	used := map[string]bool{}
 	for i, v := range ap.app.Volumes {
-		name := consistency.DirName(v.Container)
+		name := ap.dirSource(v.Container)
 		path := v.Host
 		vj := &volumeJob{App: ap.name, Path: path, Root: root, source: name}
 		file := consistency.FileName(v.Container)
@@ -1417,7 +1417,7 @@ func (m *Manager) planVolumes(ctx context.Context, p *restorePlan, ap *appPlan, 
 			for _, o := range outerVolumes(path, ap.app.Volumes, i) {
 				if fresh[o.Container] {
 					emptied = true
-				} else if ap.hasDir(consistency.DirName(o.Container)) {
+				} else if ap.hasDir(ap.dirSource(o.Container)) {
 					restored = true
 				}
 			}
@@ -1499,6 +1499,16 @@ func outerVolumes(p string, volumes []consistency.Volume, i int) []consistency.V
 
 func (ap *appPlan) hasDir(name string) bool {
 	return slices.ContainsFunc(ap.dirs, func(s proto.Snapshot) bool { return s.Source.Name == name })
+}
+
+// dirSource is the source name of the volume at container in this backup.
+// Older runs named a read-only volume with its ":ro" mark.
+func (ap *appPlan) dirSource(container string) string {
+	name := consistency.DirName(container)
+	if marked := consistency.DirName(container + ":ro"); !ap.hasDir(name) && ap.hasDir(marked) {
+		return marked
+	}
+	return name
 }
 
 // describeRunning fills in what the app's container says about itself:

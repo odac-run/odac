@@ -42,7 +42,7 @@ func TestBackupApp(t *testing.T) {
 			map[string]any{"id": float64(1), "name": "db", "image": "postgres:17", "backup": map[string]any{"engine": "postgres"},
 				"volumes": []any{
 					map[string]any{"host": filepath.Join(apps, "db", "data"), "container": "/var/lib/postgresql"},
-					map[string]any{"host": filepath.Join(apps, "db", "configs", "pg.conf"), "container": "/etc/pg.conf"},
+					map[string]any{"host": filepath.Join(apps, "db", "configs", "pg.conf"), "container": "/etc/pg.conf:ro"},
 				}},
 		})
 		fx.m.apps = fx.m.loadAppsFromConfig()

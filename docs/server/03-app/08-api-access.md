@@ -89,6 +89,8 @@ A `true` result means the message is queued, not that it reached the recipient. 
 
 ### Creating Apps From an App
 
+Add `:ro` to a volume's container path to mount it read-only: `{"host": "config", "container": "/etc/my-app:ro"}`. The app can read the files but not change them.
+
 An app that creates another app gets a container confined to that new app's own directory. Every volume must be a named volume, a relative path such as `data` or `db/files` that ODAC places under the new app's directory. The create is refused when a volume:
 
 - is an absolute host path (`/`, `/var/run/docker.sock`), or climbs out with `..`,
